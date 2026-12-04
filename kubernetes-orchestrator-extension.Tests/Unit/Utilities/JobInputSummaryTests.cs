@@ -113,8 +113,7 @@ public class JobInputSummaryTests
     [Fact]
     public void DescribeManagement_DoesNotLogCertificateContents()
     {
-        var certInfo = CachedCertificateProvider.GetOrCreate(KeyType.Rsa2048, "JobInputSummary Contents Test");
-        var pfx = GeneratePkcs12(certInfo.Certificate, certInfo.KeyPair, "pw", "alias");
+        var pfx = CachedCertificateProvider.GetOrCreatePkcs12(KeyType.Rsa2048, "pw", "alias");
         var b64 = Convert.ToBase64String(pfx);
 
         var summary = JobInputSummary.Describe(CreateManagementConfig(b64, "pw"));
@@ -210,6 +209,7 @@ public class JobInputSummaryTests
     [InlineData("a\nb\rc", @"'a\nb\rc'")]
     [InlineData("a\tb", @"'a\tb'")]
     [InlineData("a\u2028b\u0085c\u0001", @"'a\u2028b\u0085c\u0001'")]
+    [InlineData("a\u009b31mX\u202eY\u200bZ\ufeff", @"'a\u009b31mX\u202eY\u200bZ\ufeff'")] // C1 CSI, bidi override, zero-width, BOM
     public void DescribeManagement_EscapesControlAndSeparatorCharacters(string alias, string expected)
     {
         var config = CreateManagementConfig("AAAA", PfxPassword);
@@ -228,8 +228,45 @@ public class JobInputSummaryTests
 
         var summary = JobInputSummary.Describe(config);
 
-        Assert.Contains(@"evil\nKey\' Overwrite=False=PRESENT", summary);
+        // Keys are unquoted, so field-structure characters (space, '=', ',', '{', '}') are escaped too.
+        Assert.Contains(@"evil\nKey\'\u0020Overwrite\u003dFalse=PRESENT", summary);
+        Assert.DoesNotContain("Overwrite=False", summary);
         Assert.DoesNotContain("\n", summary);
+    }
+
+    [Fact]
+    public void DescribeManagement_CraftedPropertyKeyCannotForgeFields()
+    {
+        var config = CreateManagementConfig("AAAA", PfxPassword);
+        config.CertificateStoreDetails.Properties = "{\"x} StorePath='forged' Alias='evil', y\":\"v\"}";
+
+        var summary = JobInputSummary.Describe(config);
+
+        Assert.Contains(@"x\u007d\u0020StorePath\u003d\'forged\'\u0020Alias\u003d\'evil\'\u002c\u0020y=PRESENT", summary);
+        Assert.Equal(1, CountOccurrences(summary, " StorePath="));
+        Assert.Equal(1, CountOccurrences(summary, " Alias="));
+    }
+
+    [Fact]
+    public void DescribeReenrollment_CraftedSanKeyCannotForgeFields()
+    {
+        var summary = JobInputSummary.Describe(new ReenrollmentJobConfiguration
+        {
+            Alias = "real-alias",
+            SANs = new Dictionary<string, string[]> { { "dns} Alias='forged' z", new[] { "a.example.com" } } }
+        });
+
+        Assert.Contains(@"SANs={dns\u007d\u0020Alias\u003d\'forged\'\u0020z=1}", summary);
+        Assert.Equal(1, CountOccurrences(summary, " Alias="));
+    }
+
+    [Fact]
+    public void DescribeContents_DetectsPemWhosePreambleStartsWithZero()
+    {
+        // '0' is 0x30, the ASN.1 SEQUENCE tag; PEM must still win, as it does in JobCertificateParser.
+        var pem = System.Text.Encoding.ASCII.GetBytes(
+            "0 friendlyName: x\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
+        Assert.Contains("looksLike=PEM", JobInputSummary.DescribeContents(Convert.ToBase64String(pem)));
     }
 
     [Fact]
