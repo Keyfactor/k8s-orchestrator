@@ -10,6 +10,12 @@ on:
     branches:
       - 'release-*'
 
+# Least privilege for GITHUB_TOKEN (CodeQL actions/missing-workflow-permissions).
+# The reusable Keyfactor workflows use GITHUB_TOKEN only to check out code and to
+# create the GitHub (pre)release (github-release.yml) and regenerate the README
+# (generate-readme.yml); everything else uses the V2BUILDTOKEN PAT passed as `token`.
+permissions:
+  contents: write
 
 jobs:
   call-starter-workflow:

@@ -22,7 +22,13 @@ namespace Keyfactor.Extensions.Orchestrator.K8S.Utilities;
 /// Redaction is fail-closed: store/job properties are printed in clear ONLY if their key is on an
 /// explicit non-secret allowlist. Any other key (including new or unexpected ones, PAM references,
 /// and secret-typed fields such as ServerUsername/ServerPassword/StorePassword) is reduced to a
-/// presence marker (NULL / EMPTY / PRESENT(len=N)).
+/// presence marker (NULL / EMPTY / PRESENT). Secret lengths are deliberately not logged.
+/// </para>
+/// <para>
+/// Values printed in clear are single-quoted with <c>\</c>, <c>'</c> and control/line-separator
+/// characters escaped, so a crafted value (e.g. an alias) cannot forge extra key=value fields.
+/// Building the summary never throws: a failure yields <c>SUMMARY_UNAVAILABLE(ExceptionType)</c>
+/// so a diagnostic aid can never change a job's outcome.
 /// </para>
 /// </summary>
 public static class JobInputSummary
@@ -49,14 +55,40 @@ public static class JobInputSummary
 
     /// <summary>
     /// Reenrollment / management job properties (entry parameters) that are never secret.
+    /// subjectText and SANs are intentionally excluded: they can carry personal data
+    /// (a person's CN, rfc822/UPN SANs), so they are presence-only.
     /// </summary>
     internal static readonly ISet<string> NonSecretJobProperties = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        "subjectText", "keyType", "keySize", "SANs"
+        "keyType", "keySize"
     };
 
     /// <summary>Summarizes a Management job configuration.</summary>
-    public static string Describe(ManagementJobConfiguration config)
+    public static string Describe(ManagementJobConfiguration config) => Safe(() => DescribeCore(config));
+
+    /// <summary>Summarizes an Inventory job configuration.</summary>
+    public static string Describe(InventoryJobConfiguration config) => Safe(() => DescribeCore(config));
+
+    /// <summary>Summarizes a Discovery job configuration.</summary>
+    public static string Describe(DiscoveryJobConfiguration config) => Safe(() => DescribeCore(config));
+
+    /// <summary>Summarizes a Reenrollment job configuration.</summary>
+    public static string Describe(ReenrollmentJobConfiguration config) => Safe(() => DescribeCore(config));
+
+    private static string Safe(Func<string> build)
+    {
+        try
+        {
+            return build();
+        }
+        catch (Exception ex)
+        {
+            // Never include ex.Message: it could quote an input value.
+            return $"SUMMARY_UNAVAILABLE({ex.GetType().Name})";
+        }
+    }
+
+    private static string DescribeCore(ManagementJobConfiguration config)
     {
         if (config == null) return "config=NULL";
         var sb = new StringBuilder();
@@ -84,8 +116,7 @@ public static class JobInputSummary
         return sb.ToString();
     }
 
-    /// <summary>Summarizes an Inventory job configuration.</summary>
-    public static string Describe(InventoryJobConfiguration config)
+    private static string DescribeCore(InventoryJobConfiguration config)
     {
         if (config == null) return "config=NULL";
         var sb = new StringBuilder();
@@ -96,8 +127,7 @@ public static class JobInputSummary
         return sb.ToString();
     }
 
-    /// <summary>Summarizes a Discovery job configuration.</summary>
-    public static string Describe(DiscoveryJobConfiguration config)
+    private static string DescribeCore(DiscoveryJobConfiguration config)
     {
         if (config == null) return "config=NULL";
         var sb = new StringBuilder();
@@ -107,8 +137,7 @@ public static class JobInputSummary
         return sb.ToString();
     }
 
-    /// <summary>Summarizes a Reenrollment job configuration.</summary>
-    public static string Describe(ReenrollmentJobConfiguration config)
+    private static string DescribeCore(ReenrollmentJobConfiguration config)
     {
         if (config == null) return "config=NULL";
         var sb = new StringBuilder();
@@ -116,11 +145,12 @@ public static class JobInputSummary
         Append(sb, "Alias", Quote(config.Alias));
         Append(sb, "Overwrite", config.Overwrite.ToString());
         AppendStore(sb, config.CertificateStoreDetails);
-        if (config.SANs != null)
-        {
-            var sans = string.Join(";", config.SANs.Select(kv => $"{kv.Key}:{string.Join(",", kv.Value ?? Array.Empty<string>())}"));
-            Append(sb, "SANs", Quote(sans));
-        }
+        // SAN values can be personal data (rfc822/UPN): log only the count per SAN type.
+        Append(sb, "SANs", config.SANs == null
+            ? "NULL"
+            : "{" + string.Join(", ", config.SANs
+                .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(kv => $"{Escape(kv.Key)}={kv.Value?.Length ?? 0}")) + "}");
         Append(sb, "LastInventoryCount", CountOrNull(config.LastInventory));
         AppendProperties(sb, "JobProperties", config.JobProperties, NonSecretJobProperties);
         return sb.ToString();
@@ -183,8 +213,8 @@ public static class JobInputSummary
         var parts = props
             .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
             .Select(kv => allowlist.Contains(kv.Key)
-                ? $"{kv.Key}={Quote(kv.Value?.ToString())}"
-                : $"{kv.Key}={Presence(kv.Value?.ToString())}");
+                ? $"{Escape(kv.Key)}={Quote(kv.Value?.ToString())}"
+                : $"{Escape(kv.Key)}={Presence(kv.Value?.ToString())}");
         Append(sb, label, "{" + string.Join(", ", parts) + "}");
     }
 
@@ -212,16 +242,18 @@ public static class JobInputSummary
 
     /// <summary>
     /// Cheap structural sniff. PFX: SEQUENCE { INTEGER 3, ... }. X.509 DER: SEQUENCE { SEQUENCE { ... } }.
+    /// PEM: a "-----BEGIN" marker anywhere in the payload (it may follow a text preamble such as
+    /// OpenSSL "Bag Attributes"), matching how JobCertificateParser detects PEM.
     /// Not authoritative — the real parse happens in JobCertificateParser.
     /// </summary>
     internal static string GuessFormat(byte[] bytes)
     {
         if (bytes == null || bytes.Length < 4) return "UNKNOWN";
 
-        var head = Encoding.ASCII.GetString(bytes, 0, Math.Min(bytes.Length, 64));
-        if (head.Contains("-----BEGIN")) return "PEM";
-
-        if (bytes[0] != 0x30) return "UNKNOWN";
+        if (bytes[0] != 0x30)
+        {
+            return Encoding.ASCII.GetString(bytes).Contains("-----BEGIN") ? "PEM" : "UNKNOWN";
+        }
 
         // Skip the outer SEQUENCE length (short or long form)
         var idx = 1;
@@ -243,15 +275,43 @@ public static class JobInputSummary
     {
         if (value == null) return "NULL";
         if (value.Length == 0) return "EMPTY";
-        return $"PRESENT(len={value.Length})";
+        return "PRESENT";
     }
 
     private static string Quote(string value)
     {
         if (value == null) return "NULL";
-        var v = value.Replace("\r", "\\r").Replace("\n", "\\n");
-        if (v.Length > MaxValueLength) v = v.Substring(0, MaxValueLength) + "...(truncated)";
-        return $"'{v}'";
+        var v = value.Length > MaxValueLength ? value.Substring(0, MaxValueLength) : value;
+        var escaped = Escape(v);
+        return value.Length > MaxValueLength ? $"'{escaped}'...(truncated)" : $"'{escaped}'";
+    }
+
+    /// <summary>
+    /// Escapes backslash, single quote, ASCII control characters, DEL, and Unicode line
+    /// separators so a value cannot break out of its quotes or start a new log line.
+    /// </summary>
+    internal static string Escape(string value)
+    {
+        if (value == null) return "NULL";
+        var sb = new StringBuilder(value.Length);
+        foreach (var c in value)
+        {
+            switch (c)
+            {
+                case '\\': sb.Append("\\\\"); break;
+                case '\'': sb.Append("\\'"); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\t': sb.Append("\\t"); break;
+                default:
+                    if (c < 0x20 || c == 0x7F || c == '\u0085' || c == '\u2028' || c == '\u2029')
+                        sb.Append("\\u").Append(((int)c).ToString("x4"));
+                    else
+                        sb.Append(c);
+                    break;
+            }
+        }
+        return sb.ToString();
     }
 
     private static void Append(StringBuilder sb, string key, string value)
