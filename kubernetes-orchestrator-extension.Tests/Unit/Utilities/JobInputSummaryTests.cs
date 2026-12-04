@@ -140,6 +140,10 @@ public class JobInputSummaryTests
             "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
         Assert.Contains("looksLike=PEM", JobInputSummary.DescribeContents(Convert.ToBase64String(pemWithPreamble)));
 
+        // Non-certificate PEM (e.g. a bare key) is reported separately: the parser's PEM path needs a certificate.
+        var keyPem = System.Text.Encoding.ASCII.GetBytes("-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n");
+        Assert.Contains("looksLike=PEM_NON_CERT", JobInputSummary.DescribeContents(Convert.ToBase64String(keyPem)));
+
         Assert.Equal("NULL", JobInputSummary.DescribeContents(null));
         Assert.Equal("EMPTY", JobInputSummary.DescribeContents(""));
         Assert.StartsWith("NOT_BASE64", JobInputSummary.DescribeContents("not base64!!"));
@@ -245,6 +249,21 @@ public class JobInputSummaryTests
         Assert.Contains(@"x\u007d\u0020StorePath\u003d\'forged\'\u0020Alias\u003d\'evil\'\u002c\u0020y=PRESENT", summary);
         Assert.Equal(1, CountOccurrences(summary, " StorePath="));
         Assert.Equal(1, CountOccurrences(summary, " Alias="));
+    }
+
+    [Fact]
+    public void DescribeManagement_UnicodeSpaceInKeyIsEscaped()
+    {
+        // NBSP / U+2000 render like spaces; unescaped they would visually split a key into a fake field.
+        var config = CreateManagementConfig("AAAA", PfxPassword);
+        config.CertificateStoreDetails.Properties = "{\"evil\u00a0ServerPassword\":\"v\",\"b\u2000c\":\"v\"}";
+
+        var summary = JobInputSummary.Describe(config);
+
+        Assert.Contains(@"evil\u00a0ServerPassword=PRESENT", summary);
+        Assert.Contains(@"b\u2000c=PRESENT", summary);
+        Assert.DoesNotContain("\u00a0", summary);
+        Assert.DoesNotContain("\u2000", summary);
     }
 
     [Fact]

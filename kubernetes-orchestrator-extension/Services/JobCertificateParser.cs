@@ -127,33 +127,85 @@ public class JobCertificateParser
     /// a shrouded key bag failed (<see cref="InvalidCipherTextException"/>, "pad block corrupted").
     /// Both only occur after the outer PFX ASN.1 decoded, so non-PKCS12 data (DER, PEM) never matches.
     /// </summary>
-    internal static bool IsPkcs12PasswordFailure(Exception ex)
+    internal static bool IsPkcs12PasswordFailure(Exception ex) => IsMacFailure(ex) || IsCipherFailure(ex);
+
+    /// <summary>
+    /// True when the data decodes as a PKCS#12 PFX PDU (SEQUENCE { INTEGER 3, ContentInfo, [MacData] }).
+    /// DER X.509 certificates and PEM text do not, so this cleanly separates "PKCS12 but unusable" from
+    /// "not PKCS12". Reads a single ASN.1 object from a stream (ignoring trailing bytes), the same way
+    /// Pkcs12Store.Load does, so a PFX followed by padding is still recognized.
+    /// </summary>
+    internal static bool IsPfxStructure(byte[] data) => TryDecodePfx(data, out _);
+
+    /// <summary>
+    /// Decodes the outer PFX PDU. <paramref name="hasMac"/> reports whether it carries MacData — when it does and
+    /// loading got past MAC verification, the supplied password is proven correct for the file's integrity MAC.
+    /// </summary>
+    private static bool TryDecodePfx(byte[] data, out bool hasMac)
+    {
+        hasMac = false;
+        try
+        {
+            using var asn1 = new Org.BouncyCastle.Asn1.Asn1InputStream(data);
+            var pfx = Org.BouncyCastle.Asn1.Pkcs.Pfx.GetInstance(asn1.ReadObject());
+            if (pfx?.AuthSafe == null) return false;
+            hasMac = pfx.MacData != null;
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsMacFailure(Exception ex)
     {
         for (var e = ex; e != null; e = e.InnerException)
         {
-            if (e is InvalidCipherTextException)
-                return true;
             if (e.Message != null && e.Message.Contains("MAC invalid", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
     }
 
-    /// <summary>
-    /// True when the data decodes as a PKCS#12 PFX PDU (SEQUENCE { INTEGER 3, ContentInfo, [MacData] }).
-    /// DER X.509 certificates and PEM text do not, so this cleanly separates "PKCS12 but unusable" from
-    /// "not PKCS12".
-    /// </summary>
-    internal static bool IsPfxStructure(byte[] data)
+    private static bool IsCipherFailure(Exception ex)
     {
-        try
+        for (var e = ex; e != null; e = e.InnerException)
         {
-            return Org.BouncyCastle.Asn1.Pkcs.Pfx.GetInstance(Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(data))?.AuthSafe != null;
+            if (e is InvalidCipherTextException) return true;
         }
-        catch (Exception)
+        return false;
+    }
+
+    /// <summary>
+    /// Builds the operator-facing explanation for a PFX that decoded but could not be loaded. Never asserts the
+    /// password is wrong when the file's MAC has already verified it, and never claims certainty when the
+    /// failure was not cryptographic.
+    /// </summary>
+    internal static (string Outcome, string Detail) DescribePkcs12Failure(Exception ex, bool hasMac, string passwordPresence)
+    {
+        const string who = "the private key password supplied by Keyfactor Command";
+        string State(bool definite) => passwordPresence switch
         {
-            return false;
-        }
+            "NULL" => "was not supplied (NULL)",
+            "EMPTY" => "was empty",
+            _ => definite ? "was incorrect" : "may be incorrect"
+        };
+
+        if (IsMacFailure(ex))
+            return ("could not be decrypted", $"{who} {State(true)}, or the file is corrupted");
+        if (hasMac && IsCipherFailure(ex))
+            return ("could not be decrypted",
+                $"{who} passed the file's integrity (MAC) check but did not decrypt the private key; the file may use " +
+                "a separate privacy password, or it is corrupted");
+        if (hasMac)
+            return ("could not be loaded",
+                $"{who} was verified by the file's integrity (MAC) check; the file is malformed or uses an unsupported algorithm");
+        if (IsCipherFailure(ex))
+            return ("could not be decrypted", $"{who} {State(true)}, or the file is corrupted");
+        // No MAC and no cipher error: a wrong key may have produced valid CBC padding by chance, so the password
+        // is a possible cause but not a certain one.
+        return ("could not be loaded", $"{who} {State(false)}, or the file is corrupted or uses an unsupported algorithm");
     }
 
     /// <summary>
@@ -182,18 +234,16 @@ public class JobCertificateParser
             // unlock (or that is corrupted). Classifying on structure — not only on the exception type — matters
             // for PFX files without a MAC: a wrong key occasionally yields valid CBC padding, and BouncyCastle then
             // fails parsing the garbage plaintext with an ASN.1/IO error instead of InvalidCipherTextException.
-            var passwordState = passwordPresence switch
-            {
-                "NULL" => "not supplied (NULL)",
-                "EMPTY" => "empty",
-                _ => "incorrect"
-            };
+            TryDecodePfx(certBytes, out var hasMac);
+            var (outcome, detail) = DescribePkcs12Failure(ex, hasMac, passwordPresence);
+            // The BouncyCastle message stays in the local log only. The job failure message sent to Command
+            // carries just the exception type, so no library-generated text derived from decrypted data
+            // can ever leave the orchestrator.
             _logger.LogError(
-                "Certificate data is PKCS12 but could not be decrypted: {Error}. PrivateKeyPassword supplied by Command: {Presence}",
-                ex.Message, passwordPresence);
+                "Certificate data is PKCS12 but {Outcome}: {Error}. PrivateKeyPassword supplied by Command: {Presence}. Has MAC: {HasMac}",
+                outcome, ex.Message, passwordPresence, hasMac);
             throw new InvalidOperationException(
-                "Certificate data is a PKCS12/PFX file but could not be decrypted: the private key password supplied by " +
-                $"Keyfactor Command was {passwordState}, or the file is corrupted ({ex.Message}).", ex);
+                $"Certificate data is a PKCS12/PFX file but {outcome}: {detail} ({ex.GetType().Name}; see the orchestrator log for details).", ex);
         }
         catch (Exception ex)
         {
