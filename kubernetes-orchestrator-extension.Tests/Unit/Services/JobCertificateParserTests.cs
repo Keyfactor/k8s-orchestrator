@@ -301,7 +301,7 @@ public class JobCertificateParserTests
     [InlineData(null, "empty")]
     [InlineData("", "empty")]
     [InlineData("wrongpass", "incorrect")]
-    public void Parse_Pkcs12WithMissingOrWrongPassword_ThrowsActionablePasswordError(string suppliedPassword, string expectedWord)
+    public void Parse_Pkcs12WithMissingOrWrongPassword_ThrowsActionablePasswordError(string? suppliedPassword, string expectedWord)
     {
         // Reproduces the field failure: Command delivered a password-protected PFX but PrivateKeyPassword was empty.
         var certInfo = CachedCertificateProvider.GetOrCreate(KeyType.Rsa2048, "PKCS12 Missing Password Test");
@@ -317,10 +317,34 @@ public class JobCertificateParserTests
         Assert.DoesNotContain("realpassword", ex.Message);
     }
 
+    [Theory]
+    [InlineData(null, "empty")]
+    [InlineData("", "empty")]
+    [InlineData("wrongpass", "incorrect")]
+    public void Parse_MaclessPkcs12WithMissingOrWrongPassword_ThrowsActionablePasswordError(string? suppliedPassword, string expectedWord)
+    {
+        // A PFX without MacData skips the MAC check, so a bad password only surfaces when the
+        // shrouded key bag is decrypted. That must still be reported as a password problem.
+        var certInfo = CachedCertificateProvider.GetOrCreate(KeyType.Rsa2048, "PKCS12 Missing Password Test");
+        var pkcs12Bytes = CertificateTestHelper.GeneratePkcs12(
+            certInfo.Certificate, certInfo.KeyPair, "realpassword", "testalias");
+        var withMac = Org.BouncyCastle.Asn1.Pkcs.Pfx.GetInstance(pkcs12Bytes);
+        var maclessBytes = new Org.BouncyCastle.Asn1.Pkcs.Pfx(withMac.AuthSafe, null).GetEncoded();
+        var config = CreateConfig(Convert.ToBase64String(maclessBytes), suppliedPassword);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => _parser.Parse(config, false));
+
+        Assert.Contains("PKCS12/PFX file but could not be decrypted", ex.Message);
+        Assert.Contains(expectedWord, ex.Message);
+        Assert.DoesNotContain("realpassword", ex.Message);
+    }
+
     [Fact]
     public void Parse_DerCertificateWithEmptyPassword_StillParsesAsDer()
     {
-        // Command 25.x sends key-less deployments as DER with an empty PrivateKeyPassword (verified on kfclab).
+        // Command sends key-less deployments as DER with no PrivateKeyPassword: observed as NULL on 26.2 via the
+        // job-inputs log line; on 25.x the older trace logging could not distinguish NULL from empty.
+        // Both must fall through to DER (NULL is covered by the default CreateConfig path).
         // The PKCS12 attempt fails with an ASN.1 error (not a MAC error) and must fall through to DER.
         var certInfo = CachedCertificateProvider.GetOrCreate(KeyType.Rsa2048, "DER Empty Password Test");
         var config = CreateConfig(Convert.ToBase64String(certInfo.Certificate.GetEncoded()), "");
@@ -338,6 +362,8 @@ public class JobCertificateParserTests
             new System.IO.IOException("PKCS12 key store MAC invalid - wrong password or corrupted file.")));
         Assert.True(JobCertificateParser.IsPkcs12PasswordFailure(
             new Exception("outer", new System.IO.IOException("PKCS12 key store MAC invalid"))));
+        Assert.True(JobCertificateParser.IsPkcs12PasswordFailure(
+            new Org.BouncyCastle.Crypto.InvalidCipherTextException("pad block corrupted")));
         Assert.False(JobCertificateParser.IsPkcs12PasswordFailure(
             new ArgumentException("illegal object in GetInstance: Org.BouncyCastle.Asn1.DLSequence")));
     }

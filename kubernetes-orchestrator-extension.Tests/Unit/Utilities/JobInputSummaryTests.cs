@@ -84,14 +84,27 @@ public class JobInputSummaryTests
         Assert.DoesNotContain("kubeconfig", summary); // ServerUsername is Secret-typed
         // Unknown keys are fail-closed (presence only)
         Assert.DoesNotContain("maybe-secret", summary);
-        Assert.Contains("SomeFutureField=PRESENT(len=12)", summary);
-        Assert.Contains("PrivateKeyPassword=PRESENT(len=16)", summary);
+        Assert.Contains("SomeFutureField=PRESENT", summary);
+        Assert.Contains("PrivateKeyPassword=PRESENT", summary);
+        Assert.Contains("StorePassword=PRESENT", summary);
+        Assert.Contains("ServerPassword=PRESENT", summary);
+    }
+
+    [Fact]
+    public void DescribeManagement_DoesNotLogSecretLengths()
+    {
+        var summary = JobInputSummary.Describe(CreateManagementConfig("AAAA", PfxPassword));
+
+        // Presence markers carry no length: a password's length narrows brute-force search.
+        Assert.DoesNotContain("PRESENT(", summary);
+        Assert.DoesNotContain($"len={PfxPassword.Length}", summary);
+        Assert.DoesNotContain($"len={StorePasswordValue.Length}", summary);
     }
 
     [Theory]
     [InlineData(null, "PrivateKeyPassword=NULL")]
     [InlineData("", "PrivateKeyPassword=EMPTY")]
-    public void DescribeManagement_DistinguishesNullAndEmptyPassword(string pfxPassword, string expected)
+    public void DescribeManagement_DistinguishesNullAndEmptyPassword(string? pfxPassword, string expected)
     {
         var summary = JobInputSummary.Describe(CreateManagementConfig("AAAA", pfxPassword));
         Assert.Contains(expected, summary);
@@ -120,6 +133,13 @@ public class JobInputSummaryTests
 
         var pem = System.Text.Encoding.ASCII.GetBytes("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
         Assert.Contains("looksLike=PEM", JobInputSummary.DescribeContents(Convert.ToBase64String(pem)));
+
+        // OpenSSL-style preamble pushes the PEM marker well past the first 64 bytes.
+        var pemWithPreamble = System.Text.Encoding.ASCII.GetBytes(
+            "Bag Attributes\n    friendlyName: my-certificate-friendly-name\n    localKeyID: 01 02 03 04 05 06 07 08\n" +
+            "subject=CN = example.com\nissuer=CN = Example Issuing CA\n" +
+            "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
+        Assert.Contains("looksLike=PEM", JobInputSummary.DescribeContents(Convert.ToBase64String(pemWithPreamble)));
 
         Assert.Equal("NULL", JobInputSummary.DescribeContents(null));
         Assert.Equal("EMPTY", JobInputSummary.DescribeContents(""));
@@ -169,5 +189,98 @@ public class JobInputSummaryTests
         Assert.Contains("Directories='ns1,ns2'", summary);
         Assert.DoesNotContain("INLINE-SECRET", summary);
         Assert.DoesNotContain("SUPER-SECRET-TOKEN", summary);
+    }
+
+    [Fact]
+    public void DescribeManagement_CraftedAliasCannotForgeFields()
+    {
+        var config = CreateManagementConfig("AAAA", PfxPassword);
+        config.JobCertificate.Alias = "x' PrivateKeyPassword=NULL Capability='CertStores.K8SNS.Inventory";
+
+        var summary = JobInputSummary.Describe(config);
+
+        Assert.Contains(@"Alias='x\' PrivateKeyPassword=NULL Capability=\'CertStores.K8SNS.Inventory'", summary);
+        // The only unescaped PrivateKeyPassword field is the real one.
+        Assert.Contains(" PrivateKeyPassword=PRESENT", summary);
+        Assert.Equal(1, CountOccurrences(summary, "Capability='"));
+    }
+
+    [Theory]
+    [InlineData("a\\nb", @"'a\\nb'")]          // literal backslash-n stays distinguishable from a newline
+    [InlineData("a\nb\rc", @"'a\nb\rc'")]
+    [InlineData("a\tb", @"'a\tb'")]
+    [InlineData("a\u2028b\u0085c\u0001", @"'a\u2028b\u0085c\u0001'")]
+    public void DescribeManagement_EscapesControlAndSeparatorCharacters(string alias, string expected)
+    {
+        var config = CreateManagementConfig("AAAA", PfxPassword);
+        config.JobCertificate.Alias = alias;
+
+        var summary = JobInputSummary.Describe(config);
+
+        Assert.Contains("Alias=" + expected, summary);
+    }
+
+    [Fact]
+    public void DescribeManagement_EscapesPropertyKeys()
+    {
+        var config = CreateManagementConfig("AAAA", PfxPassword);
+        config.CertificateStoreDetails.Properties = "{\"evil\\nKey' Overwrite=False\":\"v\"}";
+
+        var summary = JobInputSummary.Describe(config);
+
+        Assert.Contains(@"evil\nKey\' Overwrite=False=PRESENT", summary);
+        Assert.DoesNotContain("\n", summary);
+    }
+
+    [Fact]
+    public void Describe_NeverThrows_WhenAPropertyValueThrows()
+    {
+        var config = CreateManagementConfig("AAAA", PfxPassword);
+        config.JobProperties = new Dictionary<string, object> { { "Boom", new ThrowingToString() } };
+
+        var summary = JobInputSummary.Describe(config);
+
+        Assert.Equal("SUMMARY_UNAVAILABLE(InvalidOperationException)", summary);
+        Assert.DoesNotContain("secret-in-exception-message", summary);
+    }
+
+    [Fact]
+    public void DescribeReenrollment_LogsSanCountsAndNotSubjectOrSanValues()
+    {
+        var summary = JobInputSummary.Describe(new ReenrollmentJobConfiguration
+        {
+            Alias = "my-store",
+            SANs = new Dictionary<string, string[]>
+            {
+                { "dns", new[] { "a.example.com", "b.example.com" } },
+                { "rfc822", new[] { "jane.doe@example.com" } }
+            },
+            JobProperties = new Dictionary<string, object>
+            {
+                { "subjectText", "CN=Jane Doe" },
+                { "keyType", "RSA" }
+            }
+        });
+
+        Assert.Contains("SANs={dns=2, rfc822=1}", summary);
+        Assert.Contains("keyType='RSA'", summary);
+        Assert.Contains("subjectText=PRESENT", summary);
+        Assert.DoesNotContain("jane.doe@example.com", summary);
+        Assert.DoesNotContain("Jane Doe", summary);
+        Assert.DoesNotContain("a.example.com", summary);
+    }
+
+    private static int CountOccurrences(string haystack, string needle)
+    {
+        var count = 0;
+        for (var i = haystack.IndexOf(needle, StringComparison.Ordinal); i >= 0;
+             i = haystack.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
+            count++;
+        return count;
+    }
+
+    private sealed class ThrowingToString
+    {
+        public override string ToString() => throw new InvalidOperationException("secret-in-exception-message");
     }
 }

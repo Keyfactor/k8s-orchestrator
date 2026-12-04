@@ -106,12 +106,13 @@ The Kubernetes Orchestrator Extension supports certificate discovery jobs.  This
 At the start of every job (Inventory, Management, Discovery, Reenrollment) the extension logs one `Information` line describing everything Keyfactor Command sent, so a failed job can be diagnosed from the orchestrator log alone:
 
 ```
-Job inputs received from Command: JobId=... JobHistoryId=... Capability='CertStores.K8SNS.Management' ... OperationType=Add Overwrite=False ... Alias='tls/my-secret' Thumbprint=NULL ContentsFormat='0' Contents=base64Len=7512 bytes=5633 looksLike=PKCS12 PrivateKeyPassword=PRESENT(len=12) ...
+Job inputs received from Command: JobId=... JobHistoryId=... Capability='CertStores.K8SNS.Management' ... OperationType=Add Overwrite=False ... Alias='tls/my-secret' Thumbprint=NULL ContentsFormat='0' Contents=base64Len=7512 bytes=5633 looksLike=PKCS12 PrivateKeyPassword=PRESENT ...
 ```
 
 - `Contents` gives the payload size and a structural guess (`PKCS12`, `DER_X509`, `PEM`). Certificate contents are never logged.
-- Secret fields (`ServerUsername`, `ServerPassword`, `StorePassword`, `PrivateKeyPassword`) are only logged as `NULL`, `EMPTY` or `PRESENT(len=N)`. Store and job properties are printed in clear only if they're known non-secret fields; any other property is presence-only.
-- A certificate deployed **with** its private key normally arrives as `looksLike=PKCS12` with `PrivateKeyPassword=PRESENT(...)`. A deployment **without** a private key arrives as `looksLike=DER_X509` with `PrivateKeyPassword=NULL`.
+- Secret fields (`ServerUsername`, `ServerPassword`, `StorePassword`, `PrivateKeyPassword`) are only logged as `NULL`, `EMPTY` or `PRESENT`; their values and lengths are never logged. Store and job properties are printed in clear only if they're known non-secret fields; any other property (including reenrollment `subjectText`/`SANs`, which can contain personal data) is presence-only, and reenrollment SANs are reduced to a count per SAN type.
+- Values printed in clear are single-quoted, with `\`, `'` and control characters escaped.
+- A certificate deployed **with** its private key normally arrives as `looksLike=PKCS12` with `PrivateKeyPassword=PRESENT`. A deployment **without** a private key arrives as `looksLike=DER_X509` with `PrivateKeyPassword=NULL` (or `EMPTY`); either is expected for a key-less deployment.
 
 ### "Certificate data is a PKCS12/PFX file but could not be decrypted"
 
