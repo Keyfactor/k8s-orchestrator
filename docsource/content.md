@@ -111,9 +111,9 @@ Job inputs received from Command: JobId=... JobHistoryId=... Capability='CertSto
 
 - `Contents` gives the payload size and a structural guess (`PKCS12`, `DER_X509`, `PEM`). Certificate contents are never logged.
 - Secret fields (`ServerUsername`, `ServerPassword`, `StorePassword`, `PrivateKeyPassword`) are only logged as `NULL`, `EMPTY` or `PRESENT`; their values and lengths are never logged. Store and job properties are printed in clear only if they're known non-secret fields; any other property (including reenrollment `subjectText`/`SANs`, which can contain personal data) is presence-only, and reenrollment SANs are reduced to a count per SAN type.
-- Values printed in clear are single-quoted, with `\`, `'` and control characters escaped.
+- Values printed in clear are single-quoted, with `\`, `'`, control, bidi and zero-width characters escaped (as `\uXXXX`); property keys also escape spaces, `=`, `,`, `{` and `}`.
 - A certificate deployed **with** its private key normally arrives as `looksLike=PKCS12` with `PrivateKeyPassword=PRESENT`. A deployment **without** a private key arrives as `looksLike=DER_X509` with `PrivateKeyPassword=NULL` (or `EMPTY`); either is expected for a key-less deployment.
 
 ### "Certificate data is a PKCS12/PFX file but could not be decrypted"
 
-The job received a PKCS12/PFX payload, but the private key password Keyfactor Command supplied was empty or wrong. Check the `Job inputs` line for the same job (`looksLike=PKCS12` with `PrivateKeyPassword=NULL`/`EMPTY`), then check in Keyfactor Command how the job was created and whether Command holds the certificate's private key.
+The job received a PKCS12/PFX payload that could not be opened: the private key password Keyfactor Command supplied was missing (NULL), empty or wrong, or the file is corrupted. The message says which password state was received. Check the `Job inputs` line for the same job (`looksLike=PKCS12` with `PrivateKeyPassword=NULL`/`EMPTY`), then check in Keyfactor Command how the job was created and whether Command holds the certificate's private key.

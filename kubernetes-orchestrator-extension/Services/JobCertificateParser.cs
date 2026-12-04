@@ -83,7 +83,11 @@ public class JobCertificateParser
         // Try PKCS12 first (most common format for certs with keys).
         // pkcs12FailureReason is set when the data IS PKCS12 but unusable (e.g. no key entry),
         // so the final error can say so instead of claiming the data is not PKCS12.
-        var pkcs12Result = TryParsePkcs12(certBytes, password, out var pkcs12FailureReason);
+        // Parse() coerces a NULL PrivateKeyPassword to "", so take presence from the original config value
+        // to report NULL vs EMPTY consistently with the "Job inputs" log line.
+        var suppliedPassword = config?.JobCertificate?.PrivateKeyPassword;
+        var passwordPresence = suppliedPassword == null ? "NULL" : suppliedPassword.Length == 0 ? "EMPTY" : "PRESENT";
+        var pkcs12Result = TryParsePkcs12(certBytes, password, passwordPresence, out var pkcs12FailureReason);
         if (pkcs12Result.HasValue)
         {
             return ParseFromPkcs12(pkcs12Result.Value.Store, pkcs12Result.Value.Alias,
@@ -136,10 +140,27 @@ public class JobCertificateParser
     }
 
     /// <summary>
+    /// True when the data decodes as a PKCS#12 PFX PDU (SEQUENCE { INTEGER 3, ContentInfo, [MacData] }).
+    /// DER X.509 certificates and PEM text do not, so this cleanly separates "PKCS12 but unusable" from
+    /// "not PKCS12".
+    /// </summary>
+    internal static bool IsPfxStructure(byte[] data)
+    {
+        try
+        {
+            return Org.BouncyCastle.Asn1.Pkcs.Pfx.GetInstance(Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(data))?.AuthSafe != null;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Attempts to parse data as PKCS12. Returns the store and alias if successful.
     /// </summary>
     private (Pkcs12Store Store, string Alias)? TryParsePkcs12(byte[] certBytes, string password,
-        out string failureReason)
+        string passwordPresence, out string failureReason)
     {
         failureReason = null;
         try
@@ -155,16 +176,24 @@ public class JobCertificateParser
             _logger.LogWarning("Certificate data is PKCS12 but contains no private key entry");
             failureReason = "it is a PKCS12/PFX file that contains no private key entry";
         }
-        catch (Exception ex) when (IsPkcs12PasswordFailure(ex))
+        catch (Exception ex) when (IsPkcs12PasswordFailure(ex) || IsPfxStructure(certBytes))
         {
-            // BouncyCastle only reaches MAC verification / key-bag decryption after successfully decoding
-            // the PFX structure, so this IS a PKCS12 file — the password Command supplied does not unlock it.
+            // The outer PFX structure decoded, so this IS a PKCS12 file that the supplied password does not
+            // unlock (or that is corrupted). Classifying on structure — not only on the exception type — matters
+            // for PFX files without a MAC: a wrong key occasionally yields valid CBC padding, and BouncyCastle then
+            // fails parsing the garbage plaintext with an ASN.1/IO error instead of InvalidCipherTextException.
+            var passwordState = passwordPresence switch
+            {
+                "NULL" => "not supplied (NULL)",
+                "EMPTY" => "empty",
+                _ => "incorrect"
+            };
             _logger.LogError(
                 "Certificate data is PKCS12 but could not be decrypted: {Error}. PrivateKeyPassword supplied by Command: {Presence}",
-                ex.Message, string.IsNullOrEmpty(password) ? "EMPTY" : "PRESENT");
+                ex.Message, passwordPresence);
             throw new InvalidOperationException(
                 "Certificate data is a PKCS12/PFX file but could not be decrypted: the private key password supplied by " +
-                $"Keyfactor Command was {(string.IsNullOrEmpty(password) ? "empty" : "incorrect")} ({ex.Message}).", ex);
+                $"Keyfactor Command was {passwordState}, or the file is corrupted ({ex.Message}).", ex);
         }
         catch (Exception ex)
         {

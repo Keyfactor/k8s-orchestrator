@@ -25,8 +25,10 @@ namespace Keyfactor.Extensions.Orchestrator.K8S.Utilities;
 /// presence marker (NULL / EMPTY / PRESENT). Secret lengths are deliberately not logged.
 /// </para>
 /// <para>
-/// Values printed in clear are single-quoted with <c>\</c>, <c>'</c> and control/line-separator
-/// characters escaped, so a crafted value (e.g. an alias) cannot forge extra key=value fields.
+/// Values printed in clear are single-quoted with <c>\</c>, <c>'</c> and control/format/separator
+/// characters escaped; unquoted keys additionally escape space, <c>=</c>, <c>,</c>, <c>{</c> and <c>}</c>.
+/// A crafted value or key (e.g. an alias or property name) therefore cannot forge extra key=value
+/// fields, start a new line, or visually reorder the line.
 /// Building the summary never throws: a failure yields <c>SUMMARY_UNAVAILABLE(ExceptionType)</c>
 /// so a diagnostic aid can never change a job's outcome.
 /// </para>
@@ -150,7 +152,7 @@ public static class JobInputSummary
             ? "NULL"
             : "{" + string.Join(", ", config.SANs
                 .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(kv => $"{Escape(kv.Key)}={kv.Value?.Length ?? 0}")) + "}");
+                .Select(kv => $"{EscapeKey(kv.Key)}={kv.Value?.Length ?? 0}")) + "}");
         Append(sb, "LastInventoryCount", CountOrNull(config.LastInventory));
         AppendProperties(sb, "JobProperties", config.JobProperties, NonSecretJobProperties);
         return sb.ToString();
@@ -213,8 +215,8 @@ public static class JobInputSummary
         var parts = props
             .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
             .Select(kv => allowlist.Contains(kv.Key)
-                ? $"{Escape(kv.Key)}={Quote(kv.Value?.ToString())}"
-                : $"{Escape(kv.Key)}={Presence(kv.Value?.ToString())}");
+                ? $"{EscapeKey(kv.Key)}={Quote(kv.Value?.ToString())}"
+                : $"{EscapeKey(kv.Key)}={Presence(kv.Value?.ToString())}");
         Append(sb, label, "{" + string.Join(", ", parts) + "}");
     }
 
@@ -243,17 +245,23 @@ public static class JobInputSummary
     /// <summary>
     /// Cheap structural sniff. PFX: SEQUENCE { INTEGER 3, ... }. X.509 DER: SEQUENCE { SEQUENCE { ... } }.
     /// PEM: a "-----BEGIN" marker anywhere in the payload (it may follow a text preamble such as
-    /// OpenSSL "Bag Attributes"), matching how JobCertificateParser detects PEM.
+    /// OpenSSL "Bag Attributes", including one that starts with '0', i.e. byte 0x30).
+    /// Precedence mirrors JobCertificateParser: PKCS12, then PEM, then DER.
     /// Not authoritative — the real parse happens in JobCertificateParser.
     /// </summary>
     internal static string GuessFormat(byte[] bytes)
     {
         if (bytes == null || bytes.Length < 4) return "UNKNOWN";
 
-        if (bytes[0] != 0x30)
-        {
-            return Encoding.ASCII.GetString(bytes).Contains("-----BEGIN") ? "PEM" : "UNKNOWN";
-        }
+        var asn1Guess = GuessAsn1Format(bytes);
+        if (asn1Guess == "PKCS12") return asn1Guess;
+        if (Encoding.ASCII.GetString(bytes).Contains("-----BEGIN")) return "PEM";
+        return asn1Guess;
+    }
+
+    private static string GuessAsn1Format(byte[] bytes)
+    {
+        if (bytes[0] != 0x30) return "UNKNOWN";
 
         // Skip the outer SEQUENCE length (short or long form)
         var idx = 1;
@@ -287,15 +295,47 @@ public static class JobInputSummary
     }
 
     /// <summary>
-    /// Escapes backslash, single quote, ASCII control characters, DEL, and Unicode line
-    /// separators so a value cannot break out of its quotes or start a new log line.
+    /// Escapes backslash, single quote, and every control (C0/C1, DEL), format (bidi overrides,
+    /// zero-width characters, BOM), line/paragraph separator and surrogate character, so a value cannot
+    /// break out of its quotes, start a new log line, emit terminal escape sequences, or visually
+    /// reorder the line (Trojan-Source style).
     /// </summary>
-    internal static string Escape(string value)
+    internal static string Escape(string value) => Escape(value, isKey: false);
+
+    private static bool NeedsUnicodeEscape(char c)
+    {
+        switch (char.GetUnicodeCategory(c))
+        {
+            case System.Globalization.UnicodeCategory.Control:            // C0, DEL, C1 (incl. U+0085, U+009B)
+            case System.Globalization.UnicodeCategory.Format:             // U+200B-U+200F, U+202A-U+202E, U+2066-U+2069, U+FEFF
+            case System.Globalization.UnicodeCategory.LineSeparator:      // U+2028
+            case System.Globalization.UnicodeCategory.ParagraphSeparator: // U+2029
+            case System.Globalization.UnicodeCategory.Surrogate:          // lone or paired surrogates, escaped unambiguously
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Escapes an unquoted key (store/job property name, SAN type). In addition to <see cref="Escape(string)"/>,
+    /// the field-structure characters space, '=', ',', '{' and '}' are escaped, so a crafted key cannot
+    /// terminate its own field and inject a fake key=value pair.
+    /// </summary>
+    internal static string EscapeKey(string key) => Escape(key, isKey: true);
+
+    private static string Escape(string value, bool isKey)
     {
         if (value == null) return "NULL";
         var sb = new StringBuilder(value.Length);
         foreach (var c in value)
         {
+            if (isKey && (c == ' ' || c == '=' || c == ',' || c == '{' || c == '}'))
+            {
+                sb.Append("\\u").Append(((int)c).ToString("x4"));
+                continue;
+            }
+
             switch (c)
             {
                 case '\\': sb.Append("\\\\"); break;
@@ -304,7 +344,7 @@ public static class JobInputSummary
                 case '\n': sb.Append("\\n"); break;
                 case '\t': sb.Append("\\t"); break;
                 default:
-                    if (c < 0x20 || c == 0x7F || c == '\u0085' || c == '\u2028' || c == '\u2029')
+                    if (NeedsUnicodeEscape(c))
                         sb.Append("\\u").Append(((int)c).ToString("x4"));
                     else
                         sb.Append(c);

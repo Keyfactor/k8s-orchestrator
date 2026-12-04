@@ -298,15 +298,14 @@ public class JobCertificateParserTests
     }
 
     [Theory]
-    [InlineData(null, "empty")]
-    [InlineData("", "empty")]
-    [InlineData("wrongpass", "incorrect")]
+    [InlineData(null, "was not supplied (NULL)")]
+    [InlineData("", "was empty")]
+    [InlineData("wrongpass", "was incorrect")]
     public void Parse_Pkcs12WithMissingOrWrongPassword_ThrowsActionablePasswordError(string? suppliedPassword, string expectedWord)
     {
         // Reproduces the field failure: Command delivered a password-protected PFX but PrivateKeyPassword was empty.
-        var certInfo = CachedCertificateProvider.GetOrCreate(KeyType.Rsa2048, "PKCS12 Missing Password Test");
-        var pkcs12Bytes = CertificateTestHelper.GeneratePkcs12(
-            certInfo.Certificate, certInfo.KeyPair, "realpassword", "testalias");
+        // NULL and EMPTY are reported distinctly, matching the "Job inputs" log line.
+        var pkcs12Bytes = CachedCertificateProvider.GetOrCreatePkcs12(KeyType.Rsa2048, "realpassword", "testalias");
         var config = CreateConfig(Convert.ToBase64String(pkcs12Bytes), suppliedPassword);
 
         var ex = Assert.Throws<InvalidOperationException>(() => _parser.Parse(config, false));
@@ -318,16 +317,14 @@ public class JobCertificateParserTests
     }
 
     [Theory]
-    [InlineData(null, "empty")]
-    [InlineData("", "empty")]
-    [InlineData("wrongpass", "incorrect")]
+    [InlineData(null, "was not supplied (NULL)")]
+    [InlineData("", "was empty")]
+    [InlineData("wrongpass", "was incorrect")]
     public void Parse_MaclessPkcs12WithMissingOrWrongPassword_ThrowsActionablePasswordError(string? suppliedPassword, string expectedWord)
     {
         // A PFX without MacData skips the MAC check, so a bad password only surfaces when the
         // shrouded key bag is decrypted. That must still be reported as a password problem.
-        var certInfo = CachedCertificateProvider.GetOrCreate(KeyType.Rsa2048, "PKCS12 Missing Password Test");
-        var pkcs12Bytes = CertificateTestHelper.GeneratePkcs12(
-            certInfo.Certificate, certInfo.KeyPair, "realpassword", "testalias");
+        var pkcs12Bytes = CachedCertificateProvider.GetOrCreatePkcs12(KeyType.Rsa2048, "realpassword", "testalias");
         var withMac = Org.BouncyCastle.Asn1.Pkcs.Pfx.GetInstance(pkcs12Bytes);
         var maclessBytes = new Org.BouncyCastle.Asn1.Pkcs.Pfx(withMac.AuthSafe, null).GetEncoded();
         var config = CreateConfig(Convert.ToBase64String(maclessBytes), suppliedPassword);
@@ -337,6 +334,39 @@ public class JobCertificateParserTests
         Assert.Contains("PKCS12/PFX file but could not be decrypted", ex.Message);
         Assert.Contains(expectedWord, ex.Message);
         Assert.DoesNotContain("realpassword", ex.Message);
+    }
+
+    [Fact]
+    public void Parse_PfxStructureWithUnreadableContent_ThrowsActionableErrorNotGenericFormatError()
+    {
+        // Deterministic stand-in for the MAC-less case where a wrong key happens to yield valid CBC padding:
+        // the PFX PDU decodes, but loading fails with an ASN.1/IO error rather than InvalidCipherTextException.
+        // It must still be classified as "PKCS12 but unusable", never as "not PKCS12/DER/PEM".
+        var authSafe = new Org.BouncyCastle.Asn1.Pkcs.ContentInfo(
+            Org.BouncyCastle.Asn1.Pkcs.PkcsObjectIdentifiers.Data,
+            new Org.BouncyCastle.Asn1.DerOctetString(new byte[] { 0x04, 0x01, 0x00 }));
+        var pfxBytes = new Org.BouncyCastle.Asn1.Pkcs.Pfx(authSafe, null).GetEncoded();
+        var config = CreateConfig(Convert.ToBase64String(pfxBytes), "somepassword");
+
+        var ex = Assert.Throws<InvalidOperationException>(() => _parser.Parse(config, false));
+
+        Assert.Contains("PKCS12/PFX file but could not be decrypted", ex.Message);
+        Assert.Contains("or the file is corrupted", ex.Message);
+        Assert.DoesNotContain("does not appear to be a valid", ex.Message);
+        Assert.DoesNotContain("somepassword", ex.Message);
+    }
+
+    [Fact]
+    public void IsPfxStructure_DistinguishesPfxFromDerPemAndGarbage()
+    {
+        var certInfo = CachedCertificateProvider.GetOrCreate(KeyType.Rsa2048, "PFX Structure Test");
+        var pfx = CachedCertificateProvider.GetOrCreatePkcs12(KeyType.Rsa2048, "pw", "alias");
+
+        Assert.True(JobCertificateParser.IsPfxStructure(pfx));
+        Assert.False(JobCertificateParser.IsPfxStructure(certInfo.Certificate.GetEncoded()));
+        Assert.False(JobCertificateParser.IsPfxStructure(
+            Encoding.ASCII.GetBytes("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")));
+        Assert.False(JobCertificateParser.IsPfxStructure(new byte[] { 0x01, 0x02, 0x03, 0x04 }));
     }
 
     [Fact]
