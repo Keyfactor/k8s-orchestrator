@@ -1,3 +1,11 @@
+# 2.0.2
+
+## Bug Fixes
+- fix(management): A Management Add whose PKCS12/PFX payload cannot be decrypted (empty or incorrect `PrivateKeyPassword` from Command) now fails with an actionable message ("Certificate data is a PKCS12/PFX file but could not be decrypted: the private key password supplied by Keyfactor Command was empty/incorrect") instead of the misleading "does not appear to be a valid PKCS12, DER, or PEM certificate". A PFX with no private key entry is also reported explicitly. ([#113](https://github.com/Keyfactor/k8s-orchestrator/issues/113))
+
+## Features
+- feat(logging): Every job (Inventory, Management, Discovery, Reenrollment) now logs a single `Job inputs received from Command:` line at Information level before any processing. It includes all non-secret inputs (job/history IDs, capability, operation type, overwrite, alias, thumbprint, contents format, payload size and detected format, store path, client machine, allowlisted store/job properties). Secret-typed fields (`ServerUsername`, `ServerPassword`, `StorePassword`, `PrivateKeyPassword`) and any non-allowlisted property are reduced to `NULL`/`EMPTY`/`PRESENT(len=N)`. Failed jobs can now be traced to their target alias even when they fail before store logic runs. See the new Troubleshooting section in the README. ([#114](https://github.com/Keyfactor/k8s-orchestrator/issues/114))
+
 # 2.0.1
 
 ## Bug Fixes

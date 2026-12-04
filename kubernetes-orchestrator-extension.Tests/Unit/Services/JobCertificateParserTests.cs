@@ -293,7 +293,53 @@ public class JobCertificateParserTests
         var randomBytes = new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 };
         var config = CreateConfig(Convert.ToBase64String(randomBytes));
 
-        Assert.Throws<InvalidOperationException>(() => _parser.Parse(config, false));
+        var ex = Assert.Throws<InvalidOperationException>(() => _parser.Parse(config, false));
+        Assert.Contains("does not appear to be a valid PKCS12, DER, or PEM", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(null, "empty")]
+    [InlineData("", "empty")]
+    [InlineData("wrongpass", "incorrect")]
+    public void Parse_Pkcs12WithMissingOrWrongPassword_ThrowsActionablePasswordError(string suppliedPassword, string expectedWord)
+    {
+        // Reproduces the field failure: Command delivered a password-protected PFX but PrivateKeyPassword was empty.
+        var certInfo = CachedCertificateProvider.GetOrCreate(KeyType.Rsa2048, "PKCS12 Missing Password Test");
+        var pkcs12Bytes = CertificateTestHelper.GeneratePkcs12(
+            certInfo.Certificate, certInfo.KeyPair, "realpassword", "testalias");
+        var config = CreateConfig(Convert.ToBase64String(pkcs12Bytes), suppliedPassword);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => _parser.Parse(config, false));
+
+        Assert.Contains("PKCS12/PFX file but could not be decrypted", ex.Message);
+        Assert.Contains(expectedWord, ex.Message);
+        Assert.DoesNotContain("does not appear to be a valid", ex.Message);
+        Assert.DoesNotContain("realpassword", ex.Message);
+    }
+
+    [Fact]
+    public void Parse_DerCertificateWithEmptyPassword_StillParsesAsDer()
+    {
+        // Command 25.x sends key-less deployments as DER with an empty PrivateKeyPassword (verified on kfclab).
+        // The PKCS12 attempt fails with an ASN.1 error (not a MAC error) and must fall through to DER.
+        var certInfo = CachedCertificateProvider.GetOrCreate(KeyType.Rsa2048, "DER Empty Password Test");
+        var config = CreateConfig(Convert.ToBase64String(certInfo.Certificate.GetEncoded()), "");
+
+        var result = _parser.Parse(config, true);
+
+        Assert.False(result.HasPrivateKey);
+        Assert.NotNull(result.CertPem);
+    }
+
+    [Fact]
+    public void IsPkcs12PasswordFailure_DetectsMacErrorOnly()
+    {
+        Assert.True(JobCertificateParser.IsPkcs12PasswordFailure(
+            new System.IO.IOException("PKCS12 key store MAC invalid - wrong password or corrupted file.")));
+        Assert.True(JobCertificateParser.IsPkcs12PasswordFailure(
+            new Exception("outer", new System.IO.IOException("PKCS12 key store MAC invalid"))));
+        Assert.False(JobCertificateParser.IsPkcs12PasswordFailure(
+            new ArgumentException("illegal object in GetInstance: Org.BouncyCastle.Asn1.DLSequence")));
     }
 
     [Fact]

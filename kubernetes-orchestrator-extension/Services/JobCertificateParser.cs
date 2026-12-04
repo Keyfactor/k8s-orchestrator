@@ -31,6 +31,12 @@ public class JobCertificateParser
 {
     private readonly ILogger _logger;
 
+    /// <summary>
+    /// Set when the data was recognized as PKCS12 but could not be used (e.g. no key entry),
+    /// so the final error can say so instead of claiming the data is not PKCS12.
+    /// </summary>
+    private string _pkcs12FailureReason;
+
     public JobCertificateParser(ILogger logger)
     {
         _logger = logger ?? LogHandler.GetClassLogger<JobCertificateParser>();
@@ -79,6 +85,8 @@ public class JobCertificateParser
     private K8SJobCertificate DetectAndRoute(byte[] certBytes, string password,
         K8SJobCertificate jobCert, bool includeCertChain, ManagementJobConfiguration config)
     {
+        _pkcs12FailureReason = null;
+
         // Try PKCS12 first (most common format for certs with keys)
         var pkcs12Result = TryParsePkcs12(certBytes, password);
         if (pkcs12Result.HasValue)
@@ -103,9 +111,28 @@ public class JobCertificateParser
             return ParseDerCertificate(certBytes, jobCert, includeCertChain);
         }
 
+        if (_pkcs12FailureReason != null)
+        {
+            _logger.LogError("Failed to parse certificate data: {Reason}", _pkcs12FailureReason);
+            throw new InvalidOperationException($"Failed to parse certificate data: {_pkcs12FailureReason}.");
+        }
+
         _logger.LogError("Failed to parse certificate data as PKCS12, DER, or PEM format");
         throw new InvalidOperationException(
             "Failed to parse certificate data. The data does not appear to be a valid PKCS12, DER, or PEM certificate.");
+    }
+
+    /// <summary>
+    /// True when BouncyCastle decoded a PFX but MAC/password verification failed.
+    /// </summary>
+    internal static bool IsPkcs12PasswordFailure(Exception ex)
+    {
+        for (var e = ex; e != null; e = e.InnerException)
+        {
+            if (e.Message != null && e.Message.Contains("MAC invalid", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -123,7 +150,19 @@ public class JobCertificateParser
                 return (store, alias);
             }
 
-            _logger.LogDebug("PKCS12 parsed but no key entry found");
+            _logger.LogWarning("Certificate data is PKCS12 but contains no private key entry");
+            _pkcs12FailureReason = "it is a PKCS12/PFX file that contains no private key entry";
+        }
+        catch (Exception ex) when (IsPkcs12PasswordFailure(ex))
+        {
+            // BouncyCastle only reaches MAC verification after successfully decoding the PFX structure,
+            // so this IS a PKCS12 file — the password Command supplied does not unlock it.
+            _logger.LogError(
+                "Certificate data is PKCS12 but could not be decrypted: {Error}. PrivateKeyPassword supplied by Command: {Presence}",
+                ex.Message, string.IsNullOrEmpty(password) ? "EMPTY" : "PRESENT");
+            throw new InvalidOperationException(
+                "Certificate data is a PKCS12/PFX file but could not be decrypted: the private key password supplied by " +
+                $"Keyfactor Command was {(string.IsNullOrEmpty(password) ? "empty" : "incorrect")} ({ex.Message}).", ex);
         }
         catch (Exception ex)
         {

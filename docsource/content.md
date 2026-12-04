@@ -99,3 +99,20 @@ The Kubernetes Orchestrator Extension supports certificate discovery jobs.  This
    ![discover_server_password.png](./docs/screenshots/discovery/discover_server_password.png)
 5. Click the "Save" button and wait for the Orchestrator to run the job. This may take some time depending on the number of certificates in the store and the Orchestrator's check-in schedule.
 
+## Troubleshooting
+
+### Job inputs log line
+
+At the start of every job (Inventory, Management, Discovery, Reenrollment) the extension logs one `Information` line describing everything Keyfactor Command sent, so a failed job can be diagnosed from the orchestrator log alone:
+
+```
+Job inputs received from Command: JobId=... JobHistoryId=... Capability='CertStores.K8SNS.Management' ... OperationType=Add Overwrite=False ... Alias='tls/my-secret' Thumbprint=NULL ContentsFormat='0' Contents=base64Len=7512 bytes=5633 looksLike=PKCS12 PrivateKeyPassword=PRESENT(len=12) ...
+```
+
+- `Contents` gives the payload size and a structural guess (`PKCS12`, `DER_X509`, `PEM`). Certificate contents are never logged.
+- Secret fields (`ServerUsername`, `ServerPassword`, `StorePassword`, `PrivateKeyPassword`) are only logged as `NULL`, `EMPTY` or `PRESENT(len=N)`. Store and job properties are printed in clear only if they're known non-secret fields; any other property is presence-only.
+- A certificate deployed **with** its private key normally arrives as `looksLike=PKCS12` with `PrivateKeyPassword=PRESENT(...)`. A deployment **without** a private key arrives as `looksLike=DER_X509` with `PrivateKeyPassword=NULL`.
+
+### "Certificate data is a PKCS12/PFX file but could not be decrypted"
+
+The job received a PKCS12/PFX payload, but the private key password Keyfactor Command supplied was empty or wrong. Check the `Job inputs` line for the same job (`looksLike=PKCS12` with `PrivateKeyPassword=NULL`/`EMPTY`), then check in Keyfactor Command how the job was created and whether Command holds the certificate's private key.
