@@ -95,6 +95,7 @@ public abstract class JobBase
     {
         Logger ??= LogHandler.GetClassLogger(GetType());
         Logger.MethodEntry(MsLogLevel.Debug);
+        Logger.LogInformation("Job inputs received from Command: {JobInputs}", JobInputSummary.Describe(config));
 
         try
         {
@@ -121,6 +122,7 @@ public abstract class JobBase
     {
         Logger ??= LogHandler.GetClassLogger(GetType());
         Logger.MethodEntry(MsLogLevel.Debug);
+        Logger.LogInformation("Job inputs received from Command: {JobInputs}", JobInputSummary.Describe(config));
 
         try
         {
@@ -149,6 +151,7 @@ public abstract class JobBase
     {
         Logger ??= LogHandler.GetClassLogger(GetType());
         Logger.MethodEntry(MsLogLevel.Debug);
+        Logger.LogInformation("Job inputs received from Command: {JobInputs}", JobInputSummary.Describe(config));
 
         try
         {
