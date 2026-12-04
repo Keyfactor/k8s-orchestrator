@@ -106,7 +106,7 @@ The Kubernetes Orchestrator Extension supports certificate discovery jobs.  This
 At the start of every job (Inventory, Management, Discovery, Reenrollment) the extension logs one `Information` line describing everything Keyfactor Command sent, so a failed job can be diagnosed from the orchestrator log alone:
 
 ```
-Job inputs received from Command: JobId=... JobHistoryId=... Capability='CertStores.K8SNS.Management' ... OperationType=Add Overwrite=False ... Alias='tls/my-secret' Thumbprint=NULL ContentsFormat='0' Contents=base64Len=7512 bytes=5633 looksLike=PKCS12 PrivateKeyPassword=PRESENT ...
+Job inputs received from Command: JobId=... JobHistoryId=... Capability='CertStores.K8SNS.Management' ... OperationType=Add Overwrite=False ... Alias='tls/my-secret' Thumbprint=NULL ContentsFormat='0' Contents={base64Len=7512, bytes=5633, looksLike=PKCS12} PrivateKeyPassword=PRESENT ...
 ```
 
 - `Contents` gives the payload size and a structural guess (`PKCS12`, `DER_X509`, `PEM` for a certificate PEM, `PEM_NON_CERT` for other PEM such as a bare key). Certificate contents are never logged.

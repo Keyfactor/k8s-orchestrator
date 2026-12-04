@@ -3,23 +3,23 @@ name: Keyfactor Bootstrap Workflow
 on:
   workflow_dispatch:
   pull_request:
-    types: [opened, closed, synchronize, edited, reopened, labeled]
+    types: [opened, closed, synchronize, edited, reopened]
   push:
-    branches: [main]
   create:
     branches:
-      - 'release-*'
+      - 'release-*.*'
 
 # Explicit GITHUB_TOKEN permissions.
-# The reusable Keyfactor workflows use GITHUB_TOKEN only to check out code and to
-# create the GitHub (pre)release (github-release.yml) and regenerate the README
-# (generate-readme.yml); everything else uses the V2BUILDTOKEN PAT passed as `token`.
+# The reusable Keyfactor workflows (starter.yml@v5) use GITHUB_TOKEN only to check out
+# code and to create the GitHub (pre)release (github-release.yml); generate-readme.yml
+# declares contents: write. Everything else, including codesigning dispatch (call-sign),
+# uses the V2BUILDTOKEN PAT passed as `token`.
 permissions:
   contents: write
 
 jobs:
   call-starter-workflow:
-    uses: keyfactor/actions/.github/workflows/starter.yml@v4
+    uses: keyfactor/actions/.github/workflows/starter.yml@v5
     with:
       command_token_url: ${{ vars.COMMAND_TOKEN_URL }} # Only required for doctool generated screenshots
       command_hostname: ${{ vars.COMMAND_HOSTNAME }} # Only required for doctool generated screenshots

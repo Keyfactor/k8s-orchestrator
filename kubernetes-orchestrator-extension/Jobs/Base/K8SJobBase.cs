@@ -7,6 +7,7 @@
 
 using System;
 using Keyfactor.Extensions.Orchestrator.K8S.Handlers;
+using Keyfactor.Extensions.Orchestrator.K8S.Utilities;
 using Keyfactor.Logging;
 using Keyfactor.Orchestrators.Common.Enums;
 using Keyfactor.Orchestrators.Extensions;
@@ -97,6 +98,28 @@ public abstract class K8SJobBase : JobBase
         Handler = SecretHandlerFactory.Create(KubeSecretType, KubeClient, Logger, context);
 
         Logger.LogDebug("Handler created: {HandlerType}", Handler?.GetType().Name ?? "null");
+    }
+
+    /// <summary>
+    /// Writes the structured <c>AUDIT store_access</c> record. Values from Command or the cluster
+    /// (Capability, StorePath, Namespace, SecretName) are written unquoted, so they are escaped with
+    /// <see cref="LogEscaping.EscapeUnquoted(string)"/>: an ordinary value is unchanged, but one containing
+    /// spaces, '=', control, bidi or zero-width characters cannot forge fields in the record.
+    /// </summary>
+    /// <param name="outcome">STARTED, COMPLETED or FAILED.</param>
+    /// <param name="jobHistoryId">Command job history ID, for correlation.</param>
+    protected void LogStoreAccessAudit(string outcome, long jobHistoryId)
+    {
+        Logger?.LogInformation(
+            "AUDIT store_access: JobType={JobType} Capability={Capability} StorePath={StorePath} " +
+            "Namespace={Namespace} SecretName={SecretName} JobHistoryId={JobHistoryId} Outcome={Outcome}",
+            GetType().Name,
+            LogEscaping.EscapeUnquoted(Capability),
+            LogEscaping.EscapeUnquoted(StorePath),
+            LogEscaping.EscapeUnquoted(KubeNamespace),
+            LogEscaping.EscapeUnquoted(KubeSecretName),
+            jobHistoryId,
+            outcome);
     }
 
     /// <summary>

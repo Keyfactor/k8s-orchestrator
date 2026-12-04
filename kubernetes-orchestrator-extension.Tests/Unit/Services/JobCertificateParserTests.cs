@@ -443,6 +443,71 @@ public class JobCertificateParserTests
         return new Org.BouncyCastle.Asn1.Pkcs.MacData(digestInfo, salt, iterations);
     }
 
+    /// <summary>
+    /// Rebuilds a CachedCertificateProvider PFX keeping only its unencrypted (data) section, which holds the
+    /// shrouded key bag; the certificate (in the encryptedData section) is dropped. MAC removed.
+    /// </summary>
+    private static byte[] BuildKeyOnlyPfx(string password, bool stripKeyAttributes)
+    {
+        var original = CachedCertificateProvider.GetOrCreatePkcs12(KeyType.Rsa2048, password, "keyonly");
+        var pfx = Org.BouncyCastle.Asn1.Pkcs.Pfx.GetInstance(Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(original));
+        var authSafe = Org.BouncyCastle.Asn1.Pkcs.AuthenticatedSafe.GetInstance(Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(
+            Org.BouncyCastle.Asn1.Asn1OctetString.GetInstance(pfx.AuthSafe.Content).GetOctets()));
+        var dataSection = System.Linq.Enumerable.First(authSafe.GetContentInfo(),
+            ci => ci.ContentType.Equals(Org.BouncyCastle.Asn1.Pkcs.PkcsObjectIdentifiers.Data));
+        var bags = Org.BouncyCastle.Asn1.Asn1Sequence.GetInstance(Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(
+            Org.BouncyCastle.Asn1.Asn1OctetString.GetInstance(dataSection.Content).GetOctets()));
+        var newBags = new Org.BouncyCastle.Asn1.Asn1EncodableVector();
+        foreach (var element in bags)
+        {
+            var bag = Org.BouncyCastle.Asn1.Pkcs.SafeBag.GetInstance(element);
+            newBags.Add(stripKeyAttributes ? new Org.BouncyCastle.Asn1.Pkcs.SafeBag(bag.BagID, bag.BagValue) : bag);
+        }
+        var newData = new Org.BouncyCastle.Asn1.Pkcs.ContentInfo(Org.BouncyCastle.Asn1.Pkcs.PkcsObjectIdentifiers.Data,
+            new Org.BouncyCastle.Asn1.DerOctetString(new Org.BouncyCastle.Asn1.DerSequence(newBags).GetEncoded()));
+        var newAuthSafe = new Org.BouncyCastle.Asn1.Pkcs.AuthenticatedSafe(new[] { newData });
+        return new Org.BouncyCastle.Asn1.Pkcs.Pfx(
+            new Org.BouncyCastle.Asn1.Pkcs.ContentInfo(Org.BouncyCastle.Asn1.Pkcs.PkcsObjectIdentifiers.Data,
+                new Org.BouncyCastle.Asn1.DerOctetString(newAuthSafe.GetEncoded())), null).GetEncoded();
+    }
+
+    [Fact]
+    public void Parse_KeyOnlyPfxWithFriendlyName_FailsInsteadOfReturningEmptyCertificate()
+    {
+        // BouncyCastle keeps a key entry whose bag has a friendlyName even without a certificate. This used to
+        // return an empty K8SJobCertificate (logged "Unable to retrieve certificate") and let the job continue.
+        var config = CreateConfig(Convert.ToBase64String(BuildKeyOnlyPfx("pw", stripKeyAttributes: false)), "pw");
+
+        var ex = Assert.Throws<InvalidOperationException>(() => _parser.Parse(config, false));
+
+        Assert.Contains("private key entry has no matching certificate", ex.Message);
+    }
+
+    [Fact]
+    public void Parse_KeyOnlyPfxWithoutAttributes_SaysKeyHasNoLinkedCertificate()
+    {
+        // BouncyCastle drops a key bag with no friendlyName/localKeyId when there is no certificate, so the store
+        // has no key entry. The message must not claim the file has no private key.
+        var config = CreateConfig(Convert.ToBase64String(BuildKeyOnlyPfx("pw", stripKeyAttributes: true)), "pw");
+
+        var ex = Assert.Throws<InvalidOperationException>(() => _parser.Parse(config, false));
+
+        Assert.Contains("contains a private key but no certificate linked to it", ex.Message);
+        Assert.DoesNotContain("contains no private key entry", ex.Message);
+    }
+
+    [Fact]
+    public void ContainsUnencryptedKeyBag_DetectsKeyBagsOnly()
+    {
+        var certInfo = CachedCertificateProvider.GetOrCreate(KeyType.Rsa2048, "Key Bag Detection Test");
+
+        Assert.True(JobCertificateParser.ContainsUnencryptedKeyBag(BuildKeyOnlyPfx("pw", stripKeyAttributes: true)));
+        Assert.True(JobCertificateParser.ContainsUnencryptedKeyBag(
+            CachedCertificateProvider.GetOrCreatePkcs12(KeyType.Rsa2048, "pw", "alias")));
+        Assert.False(JobCertificateParser.ContainsUnencryptedKeyBag(certInfo.Certificate.GetEncoded()));
+        Assert.False(JobCertificateParser.ContainsUnencryptedKeyBag(new byte[] { 0x01, 0x02, 0x03, 0x04 }));
+    }
+
     [Fact]
     public void IsPfxStructure_DistinguishesPfxFromDerPemAndGarbage()
     {
