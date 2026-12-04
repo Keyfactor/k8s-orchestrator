@@ -109,11 +109,18 @@ At the start of every job (Inventory, Management, Discovery, Reenrollment) the e
 Job inputs received from Command: JobId=... JobHistoryId=... Capability='CertStores.K8SNS.Management' ... OperationType=Add Overwrite=False ... Alias='tls/my-secret' Thumbprint=NULL ContentsFormat='0' Contents=base64Len=7512 bytes=5633 looksLike=PKCS12 PrivateKeyPassword=PRESENT ...
 ```
 
-- `Contents` gives the payload size and a structural guess (`PKCS12`, `DER_X509`, `PEM`). Certificate contents are never logged.
+- `Contents` gives the payload size and a structural guess (`PKCS12`, `DER_X509`, `PEM` for a certificate PEM, `PEM_NON_CERT` for other PEM such as a bare key). Certificate contents are never logged.
 - Secret fields (`ServerUsername`, `ServerPassword`, `StorePassword`, `PrivateKeyPassword`) are only logged as `NULL`, `EMPTY` or `PRESENT`; their values and lengths are never logged. Store and job properties are printed in clear only if they're known non-secret fields; any other property (including reenrollment `subjectText`/`SANs`, which can contain personal data) is presence-only, and reenrollment SANs are reduced to a count per SAN type.
 - Values printed in clear are single-quoted, with `\`, `'`, control, bidi and zero-width characters escaped (as `\uXXXX`); property keys also escape spaces, `=`, `,`, `{` and `}`.
 - A certificate deployed **with** its private key normally arrives as `looksLike=PKCS12` with `PrivateKeyPassword=PRESENT`. A deployment **without** a private key arrives as `looksLike=DER_X509` with `PrivateKeyPassword=NULL` (or `EMPTY`); either is expected for a key-less deployment.
 
-### "Certificate data is a PKCS12/PFX file but could not be decrypted"
+### "Certificate data is a PKCS12/PFX file but could not be decrypted" (or "could not be loaded")
 
-The job received a PKCS12/PFX payload that could not be opened: the private key password Keyfactor Command supplied was missing (NULL), empty or wrong, or the file is corrupted. The message says which password state was received. Check the `Job inputs` line for the same job (`looksLike=PKCS12` with `PrivateKeyPassword=NULL`/`EMPTY`), then check in Keyfactor Command how the job was created and whether Command holds the certificate's private key.
+The job received a PKCS12/PFX payload that could not be opened. The message says which password state was received (`not supplied (NULL)`, `empty`, or present):
+
+- **could not be decrypted**: the MAC check or key decryption failed, so the password Keyfactor Command supplied is missing, empty or wrong, or the file is corrupted. If the message says the password *passed the file's integrity (MAC) check*, the file uses a separate privacy password for the key, or it is corrupted.
+- **could not be loaded**: the file is a PFX but failed to load for another reason. If the message says the password *was verified by the file's integrity (MAC) check*, the password is correct and the file is malformed or uses an algorithm the extension cannot process. Otherwise the password may still be wrong.
+
+The job failure message shown in Keyfactor Command includes only the exception type. The underlying library error is in the orchestrator log, on the `Certificate data is PKCS12 but ...` line for the same job.
+
+Check the `Job inputs` line for the same job (`looksLike=PKCS12` with `PrivateKeyPassword=NULL`/`EMPTY`), then check in Keyfactor Command how the job was created and whether Command holds the certificate's private key.

@@ -244,8 +244,9 @@ public static class JobInputSummary
 
     /// <summary>
     /// Cheap structural sniff. PFX: SEQUENCE { INTEGER 3, ... }. X.509 DER: SEQUENCE { SEQUENCE { ... } }.
-    /// PEM: a "-----BEGIN" marker anywhere in the payload (it may follow a text preamble such as
-    /// OpenSSL "Bag Attributes", including one that starts with '0', i.e. byte 0x30).
+    /// PEM: a "-----BEGIN CERTIFICATE-----" marker anywhere in the payload (it may follow a text preamble
+    /// such as OpenSSL "Bag Attributes", including one that starts with '0', i.e. byte 0x30); any other
+    /// PEM block (key, PKCS7) is PEM_NON_CERT.
     /// Precedence mirrors JobCertificateParser: PKCS12, then PEM, then DER.
     /// Not authoritative — the real parse happens in JobCertificateParser.
     /// </summary>
@@ -255,7 +256,11 @@ public static class JobInputSummary
 
         var asn1Guess = GuessAsn1Format(bytes);
         if (asn1Guess == "PKCS12") return asn1Guess;
-        if (Encoding.ASCII.GetString(bytes).Contains("-----BEGIN")) return "PEM";
+        var text = Encoding.ASCII.GetString(bytes);
+        // The parser only takes its PEM path for certificate blocks; other PEM (keys, PKCS7) is reported
+        // separately so the log line doesn't suggest a payload the parser will then reject.
+        if (text.Contains("-----BEGIN CERTIFICATE-----")) return "PEM";
+        if (text.Contains("-----BEGIN")) return "PEM_NON_CERT";
         return asn1Guess;
     }
 
@@ -319,8 +324,9 @@ public static class JobInputSummary
 
     /// <summary>
     /// Escapes an unquoted key (store/job property name, SAN type). In addition to <see cref="Escape(string)"/>,
-    /// the field-structure characters space, '=', ',', '{' and '}' are escaped, so a crafted key cannot
-    /// terminate its own field and inject a fake key=value pair.
+    /// the field-structure characters '=', ',', '{', '}' and every Unicode space separator (ASCII space, NBSP,
+    /// U+2000-200A, U+3000, ...) are escaped, so a crafted key cannot terminate its own field and inject a
+    /// fake key=value pair, even visually.
     /// </summary>
     internal static string EscapeKey(string key) => Escape(key, isKey: true);
 
@@ -330,7 +336,8 @@ public static class JobInputSummary
         var sb = new StringBuilder(value.Length);
         foreach (var c in value)
         {
-            if (isKey && (c == ' ' || c == '=' || c == ',' || c == '{' || c == '}'))
+            if (isKey && (c == '=' || c == ',' || c == '{' || c == '}' ||
+                          char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.SpaceSeparator))
             {
                 sb.Append("\\u").Append(((int)c).ToString("x4"));
                 continue;
