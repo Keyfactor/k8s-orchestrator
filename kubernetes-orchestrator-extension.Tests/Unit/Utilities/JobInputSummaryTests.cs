@@ -121,6 +121,8 @@ public class JobInputSummaryTests
         Assert.DoesNotContain(b64.Substring(0, 40), summary);
         Assert.Contains($"bytes={pfx.Length}", summary);
         Assert.Contains("looksLike=PKCS12", summary);
+        // Braced like StoreProperties so the nested pairs don't read as top-level fields.
+        Assert.Matches(@"Contents=\{base64Len=\d+, bytes=\d+, looksLike=PKCS12\} ", summary);
     }
 
     [Fact]

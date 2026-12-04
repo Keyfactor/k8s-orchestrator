@@ -158,6 +158,43 @@ public class JobCertificateParser
         }
     }
 
+    /// <summary>
+    /// True when an unencrypted (<c>data</c>) safe-contents section of the PFX holds a keyBag or
+    /// pkcs8ShroudedKeyBag. Key bags inside <c>encryptedData</c> sections are not inspected (that would need
+    /// the password), so false only means "none found without decrypting".
+    /// </summary>
+    internal static bool ContainsUnencryptedKeyBag(byte[] data)
+    {
+        try
+        {
+            using var asn1 = new Org.BouncyCastle.Asn1.Asn1InputStream(data);
+            var pfx = Org.BouncyCastle.Asn1.Pkcs.Pfx.GetInstance(asn1.ReadObject());
+            var authSafe = Org.BouncyCastle.Asn1.Pkcs.AuthenticatedSafe.GetInstance(
+                Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(
+                    Org.BouncyCastle.Asn1.Asn1OctetString.GetInstance(pfx.AuthSafe.Content).GetOctets()));
+            foreach (var contentInfo in authSafe.GetContentInfo())
+            {
+                if (!contentInfo.ContentType.Equals(Org.BouncyCastle.Asn1.Pkcs.PkcsObjectIdentifiers.Data)) continue;
+                var bags = Org.BouncyCastle.Asn1.Asn1Sequence.GetInstance(
+                    Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(
+                        Org.BouncyCastle.Asn1.Asn1OctetString.GetInstance(contentInfo.Content).GetOctets()));
+                foreach (var element in bags)
+                {
+                    var bagId = Org.BouncyCastle.Asn1.Pkcs.SafeBag.GetInstance(element).BagID;
+                    if (bagId.Equals(Org.BouncyCastle.Asn1.Pkcs.PkcsObjectIdentifiers.Pkcs8ShroudedKeyBag) ||
+                        bagId.Equals(Org.BouncyCastle.Asn1.Pkcs.PkcsObjectIdentifiers.KeyBag))
+                        return true;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Not decodable as plain PKCS12 safe contents: report "none found".
+        }
+
+        return false;
+    }
+
     private static bool IsMacFailure(Exception ex)
     {
         for (var e = ex; e != null; e = e.InnerException)
@@ -217,7 +254,9 @@ public class JobCertificateParser
         failureReason = null;
         try
         {
-            var store = CertificateUtilities.LoadPkcs12Store(certBytes, password);
+            // Format probe: DER/PEM payloads are expected to fail here, so don't log them as errors.
+            // A real PKCS12 failure is logged below with the operator-facing explanation.
+            var store = CertificateUtilities.LoadPkcs12Store(certBytes, password, isFormatProbe: true);
             var alias = store.Aliases.FirstOrDefault(store.IsKeyEntry);
             if (alias != null)
             {
@@ -225,8 +264,18 @@ public class JobCertificateParser
                 return (store, alias);
             }
 
-            _logger.LogWarning("Certificate data is PKCS12 but contains no private key entry");
-            failureReason = "it is a PKCS12/PFX file that contains no private key entry";
+            if (ContainsUnencryptedKeyBag(certBytes))
+            {
+                // BouncyCastle drops a key bag that has no friendlyName/localKeyId linking it to a certificate,
+                // so "no private key entry" would be misleading here.
+                _logger.LogWarning("Certificate data is PKCS12 and contains a private key, but no certificate linked to it");
+                failureReason = "it is a PKCS12/PFX file that contains a private key but no certificate linked to it";
+            }
+            else
+            {
+                _logger.LogWarning("Certificate data is PKCS12 but contains no private key entry");
+                failureReason = "it is a PKCS12/PFX file that contains no private key entry";
+            }
         }
         catch (Exception ex) when (IsPkcs12PasswordFailure(ex) || IsPfxStructure(certBytes))
         {
@@ -264,8 +313,10 @@ public class JobCertificateParser
         var x509Obj = store.GetCertificate(alias);
         if (x509Obj?.Certificate == null)
         {
-            _logger.LogError("Unable to retrieve certificate from PKCS12 store");
-            return jobCert;
+            // Previously this returned an empty K8SJobCertificate, so the job carried on with no certificate.
+            const string reason = "it is a PKCS12/PFX file whose private key entry has no matching certificate";
+            _logger.LogError("Failed to parse certificate data: {Reason}", reason);
+            throw new InvalidOperationException($"Failed to parse certificate data: {reason}.");
         }
 
         var bcCert = x509Obj.Certificate;

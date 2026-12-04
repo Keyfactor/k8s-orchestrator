@@ -239,7 +239,8 @@ public static class JobInputSummary
             return $"NOT_BASE64(len={base64Contents.Length})";
         }
 
-        return $"base64Len={base64Contents.Length} bytes={bytes.Length} looksLike={GuessFormat(bytes)}";
+        // Braced and comma-separated like StoreProperties, so the nested pairs aren't read as top-level fields.
+        return $"{{base64Len={base64Contents.Length}, bytes={bytes.Length}, looksLike={GuessFormat(bytes)}}}";
     }
 
     /// <summary>
@@ -299,67 +300,11 @@ public static class JobInputSummary
         return value.Length > MaxValueLength ? $"'{escaped}'...(truncated)" : $"'{escaped}'";
     }
 
-    /// <summary>
-    /// Escapes backslash, single quote, and every control (C0/C1, DEL), format (bidi overrides,
-    /// zero-width characters, BOM), line/paragraph separator and surrogate character, so a value cannot
-    /// break out of its quotes, start a new log line, emit terminal escape sequences, or visually
-    /// reorder the line (Trojan-Source style).
-    /// </summary>
-    internal static string Escape(string value) => Escape(value, isKey: false);
+    /// <summary>Escapes a single-quoted value. See <see cref="LogEscaping.Escape(string)"/>.</summary>
+    internal static string Escape(string value) => LogEscaping.Escape(value);
 
-    private static bool NeedsUnicodeEscape(char c)
-    {
-        switch (char.GetUnicodeCategory(c))
-        {
-            case System.Globalization.UnicodeCategory.Control:            // C0, DEL, C1 (incl. U+0085, U+009B)
-            case System.Globalization.UnicodeCategory.Format:             // U+200B-U+200F, U+202A-U+202E, U+2066-U+2069, U+FEFF
-            case System.Globalization.UnicodeCategory.LineSeparator:      // U+2028
-            case System.Globalization.UnicodeCategory.ParagraphSeparator: // U+2029
-            case System.Globalization.UnicodeCategory.Surrogate:          // lone or paired surrogates, escaped unambiguously
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    /// <summary>
-    /// Escapes an unquoted key (store/job property name, SAN type). In addition to <see cref="Escape(string)"/>,
-    /// the field-structure characters '=', ',', '{', '}' and every Unicode space separator (ASCII space, NBSP,
-    /// U+2000-200A, U+3000, ...) are escaped, so a crafted key cannot terminate its own field and inject a
-    /// fake key=value pair, even visually.
-    /// </summary>
-    internal static string EscapeKey(string key) => Escape(key, isKey: true);
-
-    private static string Escape(string value, bool isKey)
-    {
-        if (value == null) return "NULL";
-        var sb = new StringBuilder(value.Length);
-        foreach (var c in value)
-        {
-            if (isKey && (c == '=' || c == ',' || c == '{' || c == '}' ||
-                          char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.SpaceSeparator))
-            {
-                sb.Append("\\u").Append(((int)c).ToString("x4"));
-                continue;
-            }
-
-            switch (c)
-            {
-                case '\\': sb.Append("\\\\"); break;
-                case '\'': sb.Append("\\'"); break;
-                case '\r': sb.Append("\\r"); break;
-                case '\n': sb.Append("\\n"); break;
-                case '\t': sb.Append("\\t"); break;
-                default:
-                    if (NeedsUnicodeEscape(c))
-                        sb.Append("\\u").Append(((int)c).ToString("x4"));
-                    else
-                        sb.Append(c);
-                    break;
-            }
-        }
-        return sb.ToString();
-    }
+    /// <summary>Escapes an unquoted key (property name, SAN type). See <see cref="LogEscaping.EscapeUnquoted(string)"/>.</summary>
+    internal static string EscapeKey(string key) => key == null ? "NULL" : LogEscaping.EscapeUnquoted(key);
 
     private static void Append(StringBuilder sb, string key, string value)
     {
