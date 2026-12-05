@@ -3,13 +3,19 @@ name: Keyfactor Bootstrap Workflow
 on:
   workflow_dispatch:
   pull_request:
-    types: [opened, closed, synchronize, edited, reopened, labeled]
+    types: [opened, closed, synchronize, edited, reopened]
   push:
-    branches: [main]
   create:
     branches:
-      - 'release-*'
+      - 'release-*.*'
 
+# Explicit GITHUB_TOKEN permissions.
+# The reusable Keyfactor workflows (starter.yml@v5) use GITHUB_TOKEN only to check out
+# code and to create the GitHub (pre)release (github-release.yml); generate-readme.yml
+# declares contents: write. Everything else, including codesigning dispatch (call-sign),
+# uses the V2BUILDTOKEN PAT passed as `token`.
+permissions:
+  contents: write
 
 jobs:
   call-starter-workflow:
