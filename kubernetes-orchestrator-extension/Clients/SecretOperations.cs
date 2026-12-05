@@ -324,7 +324,20 @@ public class SecretOperations
     {
         _logger.LogTrace("Listing secrets in namespace {Namespace}", namespaceName);
 
-        return _client.CoreV1.ListNamespacedSecret(namespaceName);
+        // A list call returns the data of every secret in the namespace, so it is audited like a read.
+        try
+        {
+            var result = _client.CoreV1.ListNamespacedSecret(namespaceName);
+            _logger.LogInformation("AUDIT secret_list: Namespace={Namespace} Count={Count} Outcome={Outcome}",
+                LogEscaping.EscapeUnquoted(namespaceName), result?.Items?.Count ?? 0, "SUCCESS");
+            return result;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogInformation("AUDIT secret_list: Namespace={Namespace} Count={Count} Outcome={Outcome}",
+                LogEscaping.EscapeUnquoted(namespaceName), 0, "FAILED:" + ex.GetType().Name);
+            throw;
+        }
     }
 
     /// <summary>

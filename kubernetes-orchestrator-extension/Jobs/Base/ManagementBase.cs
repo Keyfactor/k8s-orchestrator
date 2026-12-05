@@ -73,7 +73,7 @@ public abstract class ManagementBase : K8SJobBase, IManagementJobExtension
 
             // Route to appropriate operation
             var result = RouteOperation(config);
-            LogStoreAccessAudit("COMPLETED", config.JobHistoryId);
+            LogStoreAccessAudit(AuditOutcome(result), config.JobHistoryId);
             return result;
         }
         catch (StoreNotFoundException ex)

@@ -68,6 +68,11 @@ public class ClusterSecretHandler : SecretHandlerBase
         return entries.ToDictionary(e => e.Alias, e => e.Certificates);
     }
 
+    private List<string> _inventoryWarnings = new();
+
+    /// <inheritdoc />
+    public override IReadOnlyList<string> InventoryWarnings => _inventoryWarnings;
+
     /// <inheritdoc />
     public override List<InventoryEntry> GetInventoryEntries(long jobId)
     {
@@ -78,6 +83,8 @@ public class ClusterSecretHandler : SecretHandlerBase
             var tlsEntries = new List<InventoryEntry>();
             var opaqueEntries = new List<InventoryEntry>();
             var errors = new List<string>();
+            var skippedNamespaces = new List<string>();
+            _inventoryWarnings = new List<string>();
 
             // One namespace list and one secret list per namespace; the listed secrets (with data) are handed to
             // the inner handlers so no secret is read again (GitHub issue #104). The client streams one namespace
@@ -85,12 +92,22 @@ public class ClusterSecretHandler : SecretHandlerBase
             // the raw secret data of the whole cluster is never resident at once; only the derived entries are kept.
             // TLS entries come first, then every Opaque entry (#101), exactly as the two separate discovery passes
             // used to order them.
-            foreach (var found in KubeClient.EnumerateClusterInventorySecrets())
+            // A namespace the service account may not list secrets in (403) is skipped rather than failing the whole
+            // cluster inventory; the job then reports a Warning naming it.
+            foreach (var found in KubeClient.EnumerateClusterInventorySecrets(skippedNamespaces))
             {
                 ProcessSecretEntry(found, found.Kind == "tls" ? tlsEntries : opaqueEntries, errors, jobId);
             }
 
             var entries = tlsEntries.Concat(opaqueEntries).ToList();
+
+            if (skippedNamespaces.Count > 0)
+            {
+                _inventoryWarnings.Add(
+                    $"Inventory is incomplete: the service account is not allowed to list secrets in " +
+                    $"{skippedNamespaces.Count} namespace(s) ({string.Join(", ", skippedNamespaces)}); " +
+                    "certificates in those namespaces were not inventoried");
+            }
 
             if (errors.Count > 0)
             {

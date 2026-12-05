@@ -10,6 +10,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -276,7 +277,8 @@ public class KubeCertificateManagerClient
         try
         {
             _logger.LogDebug("Calling CreateNamespacedSecret()");
-            var secretResponse = Client.CoreV1.CreateNamespacedSecret(k8SSecretData, namespaceName);
+            // Through SecretOperations so the write leaves an AUDIT secret_write record.
+            var secretResponse = _secretOperations.CreateSecret(k8SSecretData, namespaceName);
             _logger.LogDebug("Finished calling CreateNamespacedSecret()");
             _logger.LogTrace("Exiting CreateOrUpdateCertificateStoreSecret()");
             return secretResponse;
@@ -393,7 +395,8 @@ public class KubeCertificateManagerClient
 
         _logger.LogDebug("Attempting to update secret {SecretName} in namespace {Namespace}", secretName, namespaceName);
         _logger.LogTrace("Calling ReplaceNamespacedSecret()");
-        var secretResponse = Client.CoreV1.ReplaceNamespacedSecret(existingSecret, secretName, namespaceName);
+        // existingSecret was read by name, so its Metadata.Name is secretName.
+        var secretResponse = _secretOperations.UpdateSecret(existingSecret, namespaceName);
         _logger.LogTrace("Finished calling ReplaceNamespacedSecret()");
         _logger.LogTrace("Exiting UpdateOpaqueSecret()");
         return secretResponse;
@@ -405,7 +408,8 @@ public class KubeCertificateManagerClient
     {
         _logger.LogTrace("Entered UpdateSecretStore()");
         _logger.LogTrace("Calling ReadNamespacedSecret()");
-        var existingSecret = Client.CoreV1.ReadNamespacedSecret(secretName, namespaceName, true);
+        // Returns null if the secret was deleted since it was found; handled below.
+        var existingSecret = _secretOperations.GetSecret(secretName, namespaceName);
         _logger.LogTrace("Finished calling ReadNamespacedSecret()");
         if (existingSecret == null)
         {
@@ -435,7 +439,8 @@ public class KubeCertificateManagerClient
                 secretName, namespaceName);
             newData.Metadata.ResourceVersion = existingSecret.Metadata.ResourceVersion;
             _logger.LogTrace("Calling ReplaceNamespacedSecret()");
-            var secretResponse = Client.CoreV1.ReplaceNamespacedSecret(newData, secretName, namespaceName);
+            // newData comes from BuildNewSecret, so its Metadata.Name is secretName.
+            var secretResponse = _secretOperations.UpdateSecret(newData, namespaceName);
             _logger.LogTrace("Finished calling ReplaceNamespacedSecret()");
             _logger.LogTrace("Exiting UpdateSecretStore()");
             return secretResponse;
@@ -702,7 +707,7 @@ public class KubeCertificateManagerClient
             _logger.LogWarning(
                 "None of the requested namespaces [{Requested}] matched any of the {Count} namespaces in the cluster. " +
                 "Use 'all' to search every namespace",
-                string.Join(", ", nsList), namespaces.Count);
+                string.Join(", ", nsList.Select(LogEscaping.Escape)), namespaces.Count);
 
         matched = ExcludeIgnoredNamespaces(matched, ignoredNamespaces);
 
@@ -752,13 +757,17 @@ public class KubeCertificateManagerClient
     /// </para>
     /// </summary>
     /// <returns>Discovered TLS and Opaque secrets, namespace by namespace.</returns>
-    public IEnumerable<DiscoveredSecret> EnumerateClusterInventorySecrets()
+    /// <param name="skippedNamespaces">
+    /// When not null, a namespace whose secrets the service account is not allowed to list (HTTP 403) is skipped and
+    /// added to this collection instead of failing the whole enumeration. When null, the 403 propagates.
+    /// </param>
+    public IEnumerable<DiscoveredSecret> EnumerateClusterInventorySecrets(ICollection<string> skippedNamespaces = null)
     {
         var clusterName = SanitizeClusterName(GetClusterName() ?? GetHost());
         var namespaces = FetchNamespaces(clusterName).ToList();
         _logger.LogDebug("Inventorying all {Count} namespaces in the cluster", namespaces.Count);
 
-        return EnumerateInventorySecretsIn(namespaces, clusterName);
+        return EnumerateInventorySecretsIn(namespaces, clusterName, skippedNamespaces);
     }
 
     /// <summary>
@@ -780,18 +789,20 @@ public class KubeCertificateManagerClient
         if (matched.Count == 0)
             _logger.LogWarning(
                 "Namespace '{Requested}' does not exist among the {Count} namespaces in the cluster",
-                namespaceName, namespaces.Count);
+                LogEscaping.Escape(namespaceName), namespaces.Count);
 
         return EnumerateInventorySecretsIn(matched, clusterName);
     }
 
     private IEnumerable<DiscoveredSecret> EnumerateInventorySecretsIn(
-        IReadOnlyList<V1Namespace> matched, string clusterName)
+        IReadOnlyList<V1Namespace> matched, string clusterName, ICollection<string> skippedNamespaces = null)
     {
         _logger.MethodEntry(LogLevel.Debug);
         var tlsKeys = new[] { "tls.crt" };
         var tlsCount = 0;
         var opaqueCount = 0;
+        var listedNamespaces = 0;
+        ExceptionDispatchInfo lastForbidden = null;
 
         try
         {
@@ -799,7 +810,24 @@ public class KubeCertificateManagerClient
             {
                 var namespaceName = nsObj.Metadata.Name;
                 _logger.LogDebug("Listing secrets in namespace: {Namespace}", namespaceName);
-                var secrets = RetryPolicy(() => _secretOperations.ListSecrets(namespaceName).Items);
+                IList<V1Secret> secrets;
+                try
+                {
+                    secrets = RetryPolicy(() => _secretOperations.ListSecrets(namespaceName).Items);
+                }
+                catch (HttpOperationException ex)
+                    when (skippedNamespaces != null && ex.Response?.StatusCode == HttpStatusCode.Forbidden)
+                {
+                    _logger.LogWarning(
+                        "Skipping namespace '{Namespace}': the service account is not allowed to list secrets there " +
+                        "(403 Forbidden). Its certificates are not included in this inventory",
+                        LogEscaping.Escape(namespaceName));
+                    skippedNamespaces.Add(namespaceName);
+                    lastForbidden = ExceptionDispatchInfo.Capture(ex);
+                    continue;
+                }
+
+                listedNamespaces++;
 
                 foreach (var secret in secrets)
                 {
@@ -826,6 +854,14 @@ public class KubeCertificateManagerClient
                 }
 
                 _logger.LogDebug("Finished namespace {Namespace}; its secret list is released", namespaceName);
+            }
+
+            // If no namespace could be listed at all, this is a permission failure, not an empty cluster: fail as
+            // before rather than submit an empty inventory, which would mark every certificate as removed.
+            if (lastForbidden != null && listedNamespaces == 0)
+            {
+                _logger.LogError("The service account is not allowed to list secrets in any namespace");
+                lastForbidden.Throw();
             }
         }
         finally
@@ -1142,6 +1178,20 @@ public class KubeCertificateManagerClient
         return dataKeys.Any(k => IsAllowedDataKey(k, allowed, match));
     }
 
+    private StoreNotFoundException KeystoreSecretNotFound(string secretName, string namespaceName)
+    {
+        _logger.LogError("K8S secret {SecretName} not found in namespace {NamespaceName}", secretName, namespaceName);
+        return new StoreNotFoundException($"K8S secret not found {namespaceName}/secrets/{secretName}");
+    }
+
+    /// <summary>
+    /// True when <paramref name="secretFieldName"/> is the configured password field (exact, case-sensitive, as
+    /// Kubernetes data keys are). Keystore field selection is a substring match, so a password field named e.g.
+    /// <c>JksPassword</c> or <c>PfxPassword</c> would otherwise be parsed as a keystore and fail the job.
+    /// </summary>
+    private static bool IsPasswordField(string secretFieldName, string passwordFieldName) =>
+        !string.IsNullOrEmpty(passwordFieldName) && string.Equals(secretFieldName, passwordFieldName, StringComparison.Ordinal);
+
     /// <summary>
     /// <see cref="OpaqueKeyMatch.Suffix"/>: a secret data key matches an allowed key when it equals it, or ends with
     /// <c>.&lt;allowed&gt;</c> (so the default <c>jks</c> matches <c>keystore.jks</c>, <c>p12</c> matches
@@ -1181,7 +1231,10 @@ public class KubeCertificateManagerClient
     /// <param name="secretName">Name of the Kubernetes secret.</param>
     /// <param name="namespaceName">Namespace containing the secret.</param>
     /// <param name="password">Password for the JKS store.</param>
-    /// <param name="passwordPath">Path to password secret if stored separately.</param>
+    /// <param name="passwordPath">
+    /// The store's <c>PasswordFieldName</c> (callers pass the field name here). A data field with exactly this name
+    /// holds a password, not a keystore, and is never selected even if its name contains an allowed key.
+    /// </param>
     /// <param name="allowedKeys">List of allowed file extensions/keys (defaults to jks).</param>
     /// <returns>JksSecret object containing the secret data.</returns>
     /// <exception cref="InvalidK8SSecretException">Thrown when the secret exists but has no data.</exception>
@@ -1196,7 +1249,9 @@ public class KubeCertificateManagerClient
         _logger.LogTrace("Calling CoreV1.ReadNamespacedSecret()");
         try
         {
-            var secret = Client.CoreV1.ReadNamespacedSecret(secretName, namespaceName);
+            // Through SecretOperations so the read leaves an AUDIT secret_read record (null = 404).
+            var secret = _secretOperations.GetSecret(secretName, namespaceName)
+                         ?? throw KeystoreSecretNotFound(secretName, namespaceName);
             _logger.LogTrace("Finished calling CoreV1.ReadNamespacedSecret()");
             // Logger.LogTrace("secret: " + secret);
             // Logger.LogTrace("secret.Data: " + secret.Data);
@@ -1216,6 +1271,7 @@ public class KubeCertificateManagerClient
                     var isJksField = allowedKeys.Any(allowedKey => sField.Contains(allowedKey, StringComparison.OrdinalIgnoreCase));
 
                     if (!isJksField) continue;
+                    if (IsPasswordField(secretFieldName, passwordPath)) continue;
 
                     _logger.LogTrace("Key {FieldName} is in list of allowed keys", secretFieldName);
                     var data = secret.Data[secretFieldName];
@@ -1269,7 +1325,10 @@ public class KubeCertificateManagerClient
     /// <param name="secretName">Name of the Kubernetes secret.</param>
     /// <param name="namespaceName">Namespace containing the secret.</param>
     /// <param name="password">Password for the PKCS12 store.</param>
-    /// <param name="passwordPath">Path to password secret if stored separately.</param>
+    /// <param name="passwordPath">
+    /// The store's <c>PasswordFieldName</c> (callers pass the field name here). A data field with exactly this name
+    /// holds a password, not a keystore, and is never selected even if its name contains an allowed key.
+    /// </param>
     /// <param name="allowedKeys">List of allowed file extensions/keys (defaults to p12, pfx, pkcs12).</param>
     /// <returns>Pkcs12Secret object containing the secret data.</returns>
     /// <exception cref="StoreNotFoundException">Thrown when the secret does not exist.</exception>
@@ -1283,7 +1342,9 @@ public class KubeCertificateManagerClient
         _logger.LogTrace("Calling CoreV1.ReadNamespacedSecret()");
         try
         {
-            var secret = Client.CoreV1.ReadNamespacedSecret(secretName, namespaceName);
+            // Through SecretOperations so the read leaves an AUDIT secret_read record (null = 404).
+            var secret = _secretOperations.GetSecret(secretName, namespaceName)
+                         ?? throw KeystoreSecretNotFound(secretName, namespaceName);
             _logger.LogTrace("Finished calling CoreV1.ReadNamespacedSecret()");
             _logger.LogTrace("secret.Data.Keys.Count: {Count}", secret.Data.Keys.Count);
 
@@ -1299,6 +1360,7 @@ public class KubeCertificateManagerClient
                 var isPkcs12Field = allowedKeys.Any(allowedKey => sField.Contains(allowedKey, StringComparison.OrdinalIgnoreCase));
 
                 if (!isPkcs12Field) continue;
+                if (IsPasswordField(secretFieldName, passwordPath)) continue;
 
                 _logger.LogTrace("Key {FieldName} is in list of allowed keys", secretFieldName);
                 var data = secret.Data[secretFieldName];

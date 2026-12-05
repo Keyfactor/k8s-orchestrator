@@ -13,6 +13,7 @@ using k8s.Models;
 using Keyfactor.Extensions.Orchestrator.K8S.Clients;
 using Keyfactor.Extensions.Orchestrator.K8S.Jobs;
 using Keyfactor.Extensions.Orchestrator.K8S.Services;
+using Keyfactor.Extensions.Orchestrator.K8S.Utilities;
 using Keyfactor.Logging;
 using Keyfactor.Orchestrators.Extensions;
 using Microsoft.Extensions.Logging;
@@ -88,6 +89,9 @@ public abstract class SecretHandlerBase : ISecretHandler
 
     /// <inheritdoc />
     public abstract List<InventoryEntry> GetInventoryEntries(long jobId);
+
+    /// <inheritdoc />
+    public virtual IReadOnlyList<string> InventoryWarnings => Array.Empty<string>();
 
     /// <inheritdoc />
     public abstract bool HasPrivateKey();
@@ -172,7 +176,16 @@ public abstract class SecretHandlerBase : ISecretHandler
     /// of reading it again. Used only by the cluster / namespace inventory fan-out; do not use for management paths,
     /// which must read the live secret.
     /// </summary>
-    internal void UseSecret(V1Secret secret) => _prefetchedSecret = secret;
+    internal void UseSecret(V1Secret secret)
+    {
+        _prefetchedSecret = secret;
+        // One secret_read record per secret, as a direct read through SecretOperations.GetSecret writes, so the
+        // audit trail shows which secrets an inventory read even though they came from a list call.
+        Logger.LogInformation(
+            "AUDIT secret_read: SecretName={SecretName} Namespace={Namespace} Found={Found} Source={Source}",
+            LogEscaping.EscapeUnquoted(Context.KubeSecretName), LogEscaping.EscapeUnquoted(Context.KubeNamespace),
+            secret != null, "LIST");
+    }
 
     /// <summary>
     /// Gets the secret from Kubernetes.

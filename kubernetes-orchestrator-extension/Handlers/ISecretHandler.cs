@@ -61,6 +61,12 @@ public interface ISecretHandler
     List<InventoryEntry> GetInventoryEntries(long jobId);
 
     /// <summary>
+    /// Reasons the last <see cref="GetInventoryEntries"/> result is incomplete, e.g. namespaces the service account
+    /// could not list. Empty when the inventory is complete. The inventory job reports a Warning when not empty.
+    /// </summary>
+    IReadOnlyList<string> InventoryWarnings { get; }
+
+    /// <summary>
     /// Checks if this secret has a private key.
     /// </summary>
     /// <returns>True if the secret contains a private key.</returns>

@@ -9,6 +9,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using Keyfactor.Extensions.Orchestrator.K8S.Utilities;
 using Keyfactor.Logging;
 using Keyfactor.Orchestrators.Common.Enums;
 using Keyfactor.Orchestrators.Extensions;
@@ -94,13 +95,20 @@ public abstract class DiscoveryBase : K8SJobBase, IDiscoveryJobExtension
                     droppedStores.Count, string.Join(", ", ignoredDirs), string.Join(", ", droppedStores));
 
             Logger.LogInformation("Discovered {Count} stores", discoveredStores.Count);
+            // The store_access record carries the job's default namespace, not what discovery searched; record the
+            // requested scope separately so the audit trail shows which namespaces this job read.
+            Logger.LogInformation(
+                "AUDIT discovery_scope: JobHistoryId={JobHistoryId} Namespaces={Namespaces} Ignored={Ignored} " +
+                "Found={Found}",
+                config.JobHistoryId, LogEscaping.EscapeUnquoted(namespacesCsv ?? ""),
+                LogEscaping.EscapeUnquoted(string.Join(",", ignoredDirs)), discoveredStores.Count);
             if (discoveredStores.Count == 0)
                 Logger.LogWarning(
                     "Discovery found 0 stores. Namespaces searched: '{Namespaces}'; namespaces ignored: [{IgnoredDirs}]. " +
                     "Verify the 'Directories to search' value (use 'all' or a comma-separated list of existing " +
                     "namespaces), that it is not entirely covered by 'Directories to ignore', and that the service " +
                     "account can list namespaces and secrets",
-                    namespacesCsv, string.Join(", ", ignoredDirs));
+                    LogEscaping.Escape(namespacesCsv), string.Join(", ", ignoredDirs.Select(LogEscaping.Escape)));
 
             // Submit discovered stores
             submitDiscovery.Invoke(discoveredStores);
@@ -151,9 +159,11 @@ public abstract class DiscoveryBase : K8SJobBase, IDiscoveryJobExtension
     protected virtual string GetNamespacesToSearch(DiscoveryJobConfiguration config)
     {
         var raw = TryGetJobProperty(config?.JobProperties, DirectoriesKeys);
-        Logger?.LogDebug("Discovery 'Directories to search' (dirs) raw value: '{Value}'", raw ?? "(not provided)");
+        Logger?.LogDebug("Discovery 'Directories to search' (dirs) raw value: '{Value}'",
+            raw == null ? "(not provided)" : LogEscaping.Escape(raw));
 
-        var namespaces = SplitList(raw, ',');
+        // Same separators as 'Directories to ignore'; namespace names cannot contain ';' (DNS-1123).
+        var namespaces = SplitList(raw, ',', ';');
         if (namespaces.Any(n => n.Equals(AllNamespaces, StringComparison.OrdinalIgnoreCase)))
         {
             Logger?.LogDebug("Discovery will search all namespaces");
@@ -292,12 +302,19 @@ public abstract class DiscoveryBase : K8SJobBase, IDiscoveryJobExtension
     {
         if (props == null) return null;
 
+        // Return the first non-blank value across the alias keys, so a present-but-empty "dirs" does not hide a
+        // populated alias such as "Directories". A blank value is returned only when no alias has a value.
+        string firstBlank = null;
         foreach (var key in keys)
         foreach (var kvp in props)
             if (string.Equals(kvp.Key, key, StringComparison.OrdinalIgnoreCase))
-                return JobPropertyValueToString(kvp.Value);
+            {
+                var value = JobPropertyValueToString(kvp.Value);
+                if (!string.IsNullOrWhiteSpace(value)) return value;
+                firstBlank ??= value;
+            }
 
-        return null;
+        return firstBlank;
     }
 
     private static string JobPropertyValueToString(object value)
