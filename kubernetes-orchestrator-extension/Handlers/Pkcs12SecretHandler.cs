@@ -80,7 +80,7 @@ public class Pkcs12SecretHandler : SecretHandlerBase
             var k8sData = KubeClient.GetPkcs12Secret(
                 Context.KubeSecretName,
                 Context.KubeNamespace,
-                "", "",
+                Context.PasswordSecretPath ?? "", Context.PasswordFieldName ?? "",
                 keys.ToList());
 
             var serializer = new Pkcs12CertificateStoreSerializer(null);

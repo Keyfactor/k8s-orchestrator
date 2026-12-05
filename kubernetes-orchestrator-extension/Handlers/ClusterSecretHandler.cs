@@ -78,6 +78,9 @@ public class ClusterSecretHandler : SecretHandlerBase
             var tlsEntries = new List<InventoryEntry>();
             var opaqueEntries = new List<InventoryEntry>();
             var errors = new List<string>();
+            var skippedNamespaces = new List<string>();
+            var failedSecrets = new List<string>();
+            ResetInventoryWarnings();
 
             // One namespace list and one secret list per namespace; the listed secrets (with data) are handed to
             // the inner handlers so no secret is read again (GitHub issue #104). The client streams one namespace
@@ -85,17 +88,34 @@ public class ClusterSecretHandler : SecretHandlerBase
             // the raw secret data of the whole cluster is never resident at once; only the derived entries are kept.
             // TLS entries come first, then every Opaque entry (#101), exactly as the two separate discovery passes
             // used to order them.
-            foreach (var found in KubeClient.EnumerateClusterInventorySecrets())
+            // A namespace the service account may not list secrets in (403) is skipped rather than failing the whole
+            // cluster inventory; the job then reports a Warning naming it.
+            foreach (var found in KubeClient.EnumerateClusterInventorySecrets(skippedNamespaces))
             {
-                ProcessSecretEntry(found, found.Kind == "tls" ? tlsEntries : opaqueEntries, errors, jobId);
+                ProcessSecretEntry(found, found.Kind == "tls" ? tlsEntries : opaqueEntries, errors, failedSecrets,
+                    jobId);
             }
 
             var entries = tlsEntries.Concat(opaqueEntries).ToList();
+
+            if (skippedNamespaces.Count > 0)
+            {
+                // Bounded: on a namespace-scoped service account this can be most of the cluster. Each skipped
+                // namespace is also logged individually at Warning by the client and has its own secret_list record.
+                AddInventoryWarning(
+                    $"Inventory is incomplete: the service account is not allowed to list secrets in " +
+                    $"{skippedNamespaces.Count} namespace(s) ({BoundedNameList(skippedNamespaces)}); " +
+                    "certificates in those namespaces were not inventoried");
+            }
 
             if (errors.Count > 0)
             {
                 Logger.LogWarning("Errors processing {Count} secrets: {Errors}",
                     errors.Count, string.Join("; ", errors));
+                // Only the secret locations go to Command; the error details stay in the log.
+                AddInventoryWarning(
+                    $"Inventory is incomplete: {failedSecrets.Count} secret(s) could not be read " +
+                    $"({BoundedNameList(failedSecrets)}); see the orchestrator log");
             }
 
             return entries;
@@ -212,6 +232,7 @@ public class ClusterSecretHandler : SecretHandlerBase
         KubeCertificateManagerClient.DiscoveredSecret found,
         List<InventoryEntry> entries,
         List<string> errors,
+        List<string> failedSecrets,
         long jobId)
     {
         try
@@ -235,6 +256,7 @@ public class ClusterSecretHandler : SecretHandlerBase
         catch (Exception ex)
         {
             errors.Add($"{found.Location}: {ex.Message}");
+            failedSecrets.Add($"{found.Namespace}/{found.Name}");
         }
     }
 

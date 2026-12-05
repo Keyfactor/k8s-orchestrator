@@ -129,6 +129,23 @@ public class DiscoveryBaseTests
     }
 
     [Fact]
+    public void GetNamespacesToSearch_SemicolonSeparated_SplitLikeIgnoredDirs()
+    {
+        var result = _discovery.TestGetNamespacesToSearch(ConfigWith(("dirs", "team-a;team-b, team-c")));
+        Assert.Equal("team-a,team-b,team-c", result);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void GetNamespacesToSearch_BlankPrimaryKey_FallsThroughToPopulatedAlias(string blank)
+    {
+        var result = _discovery.TestGetNamespacesToSearch(ConfigWith(("dirs", blank), ("Directories", "all")));
+        Assert.Equal("all", result);
+    }
+
+    [Fact]
     public void GetNamespacesToSearch_CsvWithSpaces_IsTrimmed()
     {
         var result = _discovery.TestGetNamespacesToSearch(ConfigWith(("dirs", " ns1 , ns2 ,, ns3 ")));

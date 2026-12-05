@@ -1,0 +1,215 @@
+// Copyright 2024 Keyfactor
+// Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions
+// and limitations under the License.
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.Linq;
+using System.Text;
+using k8s.Models;
+using Keyfactor.Extensions.Orchestrator.K8S.Handlers;
+using Keyfactor.Orchestrators.Common.Enums;
+using Keyfactor.Orchestrators.Extensions;
+using Keyfactor.Orchestrators.Extensions.Interfaces;
+using Keyfactor.Orchestrators.K8S.Tests.Helpers;
+using Microsoft.Extensions.Logging;
+using Moq;
+using Xunit;
+using JksInventory = Keyfactor.Extensions.Orchestrator.K8S.Jobs.StoreTypes.K8SJKS.Inventory;
+using KeyType = Keyfactor.Orchestrators.K8S.Tests.Helpers.CertificateTestHelper.KeyType;
+using SecretInventory = Keyfactor.Extensions.Orchestrator.K8S.Jobs.StoreTypes.K8SSecret.Inventory;
+
+namespace Keyfactor.Orchestrators.K8S.Tests.Unit.Jobs;
+
+/// <summary>
+/// An inventory job must not report Success (and must not submit an empty inventory, which makes Command remove every
+/// certificate) when it could not actually read the store: a missing store password secret, a submission Command
+/// rejected, or secrets that could not be read during a K8SCluster / K8SNS fan-out.
+/// </summary>
+public class InventoryResultTests
+{
+    private const string Ns = "inv-ns";
+
+    private static byte[] CertPem() => Encoding.UTF8.GetBytes(CertificateTestHelper.ConvertCertificateToPem(
+        CachedCertificateProvider.GetOrCreate(KeyType.Rsa2048, "inventory-result").Certificate));
+
+    /// <summary>Real inventory jobs whose Kubernetes API is an in-memory fake.</summary>
+    private sealed class FakeJksInventory : JksInventory
+    {
+        private readonly IEnumerable<V1Secret> _secrets;
+
+        public FakeJksInventory(IEnumerable<V1Secret> secrets) : base(new Mock<IPAMSecretResolver>().Object)
+        {
+            _secrets = secrets;
+            Logger = new Mock<ILogger>().Object;
+        }
+
+        protected override List<InventoryEntry> GetInventoryEntries(long jobId)
+        {
+            MockedKubeClientFactory.Attach(KubeClient, _secrets);
+            return base.GetInventoryEntries(jobId);
+        }
+    }
+
+    private sealed class FakeSecretInventory : SecretInventory
+    {
+        private readonly IEnumerable<V1Secret> _secrets;
+
+        public FakeSecretInventory(IEnumerable<V1Secret> secrets) : base(new Mock<IPAMSecretResolver>().Object)
+        {
+            _secrets = secrets;
+            Logger = new Mock<ILogger>().Object;
+        }
+
+        protected override List<InventoryEntry> GetInventoryEntries(long jobId)
+        {
+            MockedKubeClientFactory.Attach(KubeClient, _secrets);
+            return base.GetInventoryEntries(jobId);
+        }
+    }
+
+    private static InventoryJobConfiguration Config(string capability, string storePath, string properties) => new()
+    {
+        Capability = capability,
+        JobHistoryId = 11,
+        CertificateStoreDetails = new CertificateStore
+        {
+            ClientMachine = "lab-cluster",
+            StorePath = storePath,
+            Properties = properties
+        },
+        ServerUsername = string.Empty,
+        ServerPassword = MockedKubeClientFactory.BuildKubeconfig(),
+        UseSSL = true
+    };
+
+    [Fact]
+    public void JksInventory_StorePasswordSecretMissing_FailsWithoutSubmitting()
+    {
+        // Regression: the missing PASSWORD secret surfaced as StoreNotFoundException, which inventory treats as "the
+        // store does not exist" -> empty submission + Success -> every alias removed from Command.
+        var store = MockedKubeClientFactory.Secret(Ns, "jks-store", "Opaque",
+            new Dictionary<string, byte[]> { ["keystore.jks"] = new byte[] { 1, 2, 3 } });
+        var job = new FakeJksInventory(new[] { store });
+        var submitted = false;
+
+        var result = job.ProcessJob(Config("K8SJKS", $"{Ns}/jks-store",
+            "{\"KubeSecretType\":\"jks\",\"PasswordIsK8SSecret\":true," +
+            $"\"StorePasswordPath\":\"{Ns}/missing-pass\",\"PasswordFieldName\":\"password\"}}"), _ =>
+        {
+            submitted = true;
+            return true;
+        });
+
+        Assert.Equal(OrchestratorJobStatusJobResult.Failure, result.Result);
+        Assert.Contains("missing-pass", result.FailureMessage);
+        Assert.False(submitted);
+    }
+
+    [Fact]
+    public void Inventory_SubmissionNotAccepted_ReportsFailure()
+    {
+        var job = new FakeSecretInventory(new[]
+        {
+            MockedKubeClientFactory.Secret(Ns, "cert", "Opaque", new Dictionary<string, byte[]> { ["tls.crt"] = CertPem() })
+        });
+
+        var result = job.ProcessJob(Config("K8SSecret", $"{Ns}/cert", "{\"KubeSecretType\":\"secret\"}"), _ => false);
+
+        Assert.Equal(OrchestratorJobStatusJobResult.Failure, result.Result);
+        Assert.Contains("not accepted", result.FailureMessage);
+    }
+
+    #region Unreadable secrets in K8SCluster / K8SNS inventory
+
+    /// <summary>Secret data that throws on any access, so the inner inventory handler fails on this secret.</summary>
+    private sealed class ThrowingData : IDictionary<string, byte[]>
+    {
+        private static Exception Boom() => new InvalidOperationException("boom-detail-not-for-command");
+        public byte[] this[string key] { get => throw Boom(); set => throw Boom(); }
+        public ICollection<string> Keys => throw Boom();
+        public ICollection<byte[]> Values => throw Boom();
+        public int Count => throw Boom();
+        public bool IsReadOnly => true;
+        public void Add(string key, byte[] value) => throw Boom();
+        public void Add(KeyValuePair<string, byte[]> item) => throw Boom();
+        public void Clear() => throw Boom();
+        public bool Contains(KeyValuePair<string, byte[]> item) => throw Boom();
+        public bool ContainsKey(string key) => throw Boom();
+        public void CopyTo(KeyValuePair<string, byte[]>[] array, int arrayIndex) => throw Boom();
+        public bool Remove(string key) => throw Boom();
+        public bool Remove(KeyValuePair<string, byte[]> item) => throw Boom();
+        public bool TryGetValue(string key, [MaybeNullWhen(false)] out byte[] value) => throw Boom();
+        public IEnumerator<KeyValuePair<string, byte[]>> GetEnumerator() => throw Boom();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private static List<V1Secret> SecretsWithOneUnreadable() => new()
+    {
+        MockedKubeClientFactory.Secret(Ns, "good", "kubernetes.io/tls", new Dictionary<string, byte[]> { ["tls.crt"] = CertPem() }),
+        new V1Secret
+        {
+            Metadata = new V1ObjectMeta { Name = "broken", NamespaceProperty = Ns },
+            Type = "Opaque",
+            Data = new ThrowingData()
+        }
+    };
+
+    private static ISecretOperationContext Context(string ns)
+    {
+        var mock = new Mock<ISecretOperationContext>();
+        mock.Setup(c => c.KubeNamespace).Returns(ns);
+        mock.Setup(c => c.KubeSecretName).Returns(string.Empty);
+        mock.Setup(c => c.StorePath).Returns(ns);
+        mock.Setup(c => c.StorePassword).Returns(string.Empty);
+        mock.Setup(c => c.PasswordSecretPath).Returns(string.Empty);
+        mock.Setup(c => c.PasswordFieldName).Returns(string.Empty);
+        mock.Setup(c => c.IncludeCertChain).Returns(true);
+        mock.Setup(c => c.CertificateDataFieldName).Returns(string.Empty);
+        return mock.Object;
+    }
+
+    [Fact]
+    public void ClusterHandler_UnreadableSecret_IsAnInventoryWarningWithoutErrorDetail()
+    {
+        var kube = MockedKubeClientFactory.Create(SecretsWithOneUnreadable());
+        var handler = new ClusterSecretHandler(kube.Client, new Mock<ILogger>().Object, Context(Ns));
+
+        var entries = handler.GetInventoryEntries(1);
+
+        Assert.Single(entries);
+        var warning = Assert.Single(handler.InventoryWarnings);
+        Assert.Contains($"1 secret(s) could not be read ({Ns}/broken)", warning);
+        Assert.DoesNotContain("boom", warning);
+    }
+
+    [Fact]
+    public void NamespaceHandler_UnreadableSecret_IsAnInventoryWarning()
+    {
+        var kube = MockedKubeClientFactory.Create(SecretsWithOneUnreadable());
+        var handler = new NamespaceSecretHandler(kube.Client, new Mock<ILogger>().Object, Context(Ns));
+
+        handler.GetInventoryEntries(1);
+
+        Assert.Contains($"({Ns}/broken)", Assert.Single(handler.InventoryWarnings));
+    }
+
+    [Fact]
+    public void Handler_WarningsAreResetOnEachInventory()
+    {
+        var kube = MockedKubeClientFactory.Create(SecretsWithOneUnreadable());
+        var handler = new ClusterSecretHandler(kube.Client, new Mock<ILogger>().Object, Context(Ns));
+
+        handler.GetInventoryEntries(1);
+        handler.GetInventoryEntries(2);
+
+        Assert.Single(handler.InventoryWarnings);
+    }
+
+    #endregion
+}

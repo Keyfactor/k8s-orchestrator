@@ -68,7 +68,23 @@ public abstract class InventoryBase : K8SJobBase, IInventoryJobExtension
 
             // Submit to Keyfactor
             var result = SubmitInventory(config.JobHistoryId, submitInventory, entries);
-            LogStoreAccessAudit("COMPLETED", config.JobHistoryId);
+
+            // A submitted but incomplete inventory (e.g. namespaces that could not be listed) is a Warning, so
+            // Command shows why certificates may be missing instead of a plain Success.
+            var warnings = Handler.InventoryWarnings;
+            if (result.Result == OrchestratorJobStatusJobResult.Success && warnings is { Count: > 0 })
+            {
+                var message = string.Join("; ", warnings);
+                Logger.LogWarning("{Message}", message);
+                result = new JobResult
+                {
+                    Result = OrchestratorJobStatusJobResult.Warning,
+                    JobHistoryId = config.JobHistoryId,
+                    FailureMessage = message
+                };
+            }
+
+            LogStoreAccessAudit(AuditOutcome(result), config.JobHistoryId);
             return result;
         }
         catch (StoreNotFoundException ex)
@@ -133,7 +149,12 @@ public abstract class InventoryBase : K8SJobBase, IInventoryJobExtension
 
         try
         {
-            submitInventory.Invoke(inventoryItems);
+            // The callback reports whether Command accepted the submission; false is a failed submission.
+            if (!submitInventory.Invoke(inventoryItems))
+            {
+                return FailJob("Failed to submit inventory: the submission was not accepted", jobHistoryId);
+            }
+
             Logger.LogInformation("Successfully submitted inventory");
             if (inventoryItems.Count == 0)
             {
