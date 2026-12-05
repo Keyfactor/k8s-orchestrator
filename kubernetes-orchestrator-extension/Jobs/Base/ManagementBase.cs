@@ -45,10 +45,7 @@ public abstract class ManagementBase : K8SJobBase, IManagementJobExtension
             Logger.LogDebug("Initializing store for management job {JobId}", config.JobId);
             InitializeStore(config);
 
-            Logger.LogInformation(
-                "AUDIT store_access: JobType={JobType} Capability={Capability} StorePath={StorePath} " +
-                "Namespace={Namespace} SecretName={SecretName} JobHistoryId={JobHistoryId} Outcome=STARTED",
-                GetType().Name, Capability, StorePath, KubeNamespace, KubeSecretName, config.JobHistoryId);
+            LogStoreAccessAudit("STARTED", config.JobHistoryId);
 
             // Ensure StorePassword is set from config (Management jobs need this for keystore types)
             if (!string.IsNullOrEmpty(config.CertificateStoreDetails?.StorePassword))
@@ -61,19 +58,13 @@ public abstract class ManagementBase : K8SJobBase, IManagementJobExtension
 
             if (Handler == null)
             {
-                Logger.LogInformation(
-                    "AUDIT store_access: JobType={JobType} Capability={Capability} StorePath={StorePath} " +
-                    "Namespace={Namespace} SecretName={SecretName} JobHistoryId={JobHistoryId} Outcome=FAILED",
-                    GetType().Name, Capability, StorePath, KubeNamespace, KubeSecretName, config.JobHistoryId);
+                LogStoreAccessAudit("FAILED", config.JobHistoryId);
                 return FailJob($"No handler available for store type: {KubeSecretType}", config.JobHistoryId);
             }
 
             if (!Handler.SupportsManagement)
             {
-                Logger.LogInformation(
-                    "AUDIT store_access: JobType={JobType} Capability={Capability} StorePath={StorePath} " +
-                    "Namespace={Namespace} SecretName={SecretName} JobHistoryId={JobHistoryId} Outcome=FAILED",
-                    GetType().Name, Capability, StorePath, KubeNamespace, KubeSecretName, config.JobHistoryId);
+                LogStoreAccessAudit("FAILED", config.JobHistoryId);
                 return FailJob($"Management operations are not supported for store type: {KubeSecretType}", config.JobHistoryId);
             }
 
@@ -82,28 +73,19 @@ public abstract class ManagementBase : K8SJobBase, IManagementJobExtension
 
             // Route to appropriate operation
             var result = RouteOperation(config);
-            Logger.LogInformation(
-                "AUDIT store_access: JobType={JobType} Capability={Capability} StorePath={StorePath} " +
-                "Namespace={Namespace} SecretName={SecretName} JobHistoryId={JobHistoryId} Outcome=COMPLETED",
-                GetType().Name, Capability, StorePath, KubeNamespace, KubeSecretName, config.JobHistoryId);
+            LogStoreAccessAudit("COMPLETED", config.JobHistoryId);
             return result;
         }
         catch (StoreNotFoundException ex)
         {
             Logger.LogError("Store not found: {Message}", ex.Message);
-            Logger.LogInformation(
-                "AUDIT store_access: JobType={JobType} Capability={Capability} StorePath={StorePath} " +
-                "Namespace={Namespace} SecretName={SecretName} JobHistoryId={JobHistoryId} Outcome=FAILED",
-                GetType().Name, Capability, StorePath, KubeNamespace, KubeSecretName, config.JobHistoryId);
+            LogStoreAccessAudit("FAILED", config.JobHistoryId);
             return FailJob($"Store not found: {ex.Message}", config.JobHistoryId);
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Management job failed: {Message}", ex.Message);
-            Logger.LogInformation(
-                "AUDIT store_access: JobType={JobType} Capability={Capability} StorePath={StorePath} " +
-                "Namespace={Namespace} SecretName={SecretName} JobHistoryId={JobHistoryId} Outcome=FAILED",
-                GetType().Name, Capability, StorePath, KubeNamespace, KubeSecretName, config.JobHistoryId);
+            LogStoreAccessAudit("FAILED", config.JobHistoryId);
             return FailJob(ex, config.JobHistoryId);
         }
         finally

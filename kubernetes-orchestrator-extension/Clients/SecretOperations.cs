@@ -12,6 +12,7 @@ using System.Text;
 using k8s;
 using k8s.Models;
 using Keyfactor.Extensions.Orchestrator.K8S.Enums;
+using Keyfactor.Extensions.Orchestrator.K8S.Utilities;
 using Keyfactor.Logging;
 using Microsoft.Extensions.Logging;
 
@@ -255,14 +256,14 @@ public class SecretOperations
         {
             var result = _client.CoreV1.ReadNamespacedSecret(secretName, namespaceName);
             _logger.LogInformation("AUDIT secret_read: SecretName={SecretName} Namespace={Namespace} Found={Found}",
-                secretName, namespaceName, result != null);
+                LogEscaping.EscapeUnquoted(secretName), LogEscaping.EscapeUnquoted(namespaceName), result != null);
             return result;
         }
         catch (k8s.Autorest.HttpOperationException ex) when (ex.Response.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
             _logger.LogDebug("Secret {SecretName} not found in namespace {Namespace}", secretName, namespaceName);
             _logger.LogInformation("AUDIT secret_read: SecretName={SecretName} Namespace={Namespace} Found={Found}",
-                secretName, namespaceName, false);
+                LogEscaping.EscapeUnquoted(secretName), LogEscaping.EscapeUnquoted(namespaceName), false);
             return null;
         }
     }
@@ -278,7 +279,7 @@ public class SecretOperations
         _logger.LogDebug("Creating secret {SecretName} in namespace {Namespace}",
             secret.Metadata?.Name, namespaceName);
         _logger.LogInformation("AUDIT secret_write: Operation=CREATE SecretName={SecretName} Namespace={Namespace}",
-            secret.Metadata?.Name, namespaceName);
+            LogEscaping.EscapeUnquoted(secret.Metadata?.Name), LogEscaping.EscapeUnquoted(namespaceName));
 
         return _client.CoreV1.CreateNamespacedSecret(secret, namespaceName);
     }
@@ -294,7 +295,7 @@ public class SecretOperations
         _logger.LogDebug("Updating secret {SecretName} in namespace {Namespace}",
             secret.Metadata?.Name, namespaceName);
         _logger.LogInformation("AUDIT secret_write: Operation=UPDATE SecretName={SecretName} Namespace={Namespace}",
-            secret.Metadata?.Name, namespaceName);
+            LogEscaping.EscapeUnquoted(secret.Metadata?.Name), LogEscaping.EscapeUnquoted(namespaceName));
 
         return _client.CoreV1.ReplaceNamespacedSecret(secret, secret.Metadata.Name, namespaceName);
     }
@@ -309,7 +310,7 @@ public class SecretOperations
     {
         _logger.LogDebug("Deleting secret {SecretName} from namespace {Namespace}", secretName, namespaceName);
         _logger.LogInformation("AUDIT secret_delete: SecretName={SecretName} Namespace={Namespace}",
-            secretName, namespaceName);
+            LogEscaping.EscapeUnquoted(secretName), LogEscaping.EscapeUnquoted(namespaceName));
 
         return _client.CoreV1.DeleteNamespacedSecret(secretName, namespaceName);
     }
