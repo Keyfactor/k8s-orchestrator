@@ -1384,6 +1384,10 @@ have specific keys in the Kubernetes secret.
   key) contributes no inventory entry and is logged at Debug level only.
 - Private key: a secret is reported as having a private key when `tls.key` (TLS) or one of `tls.key`, `key`,
   `private-key`, `key.pem`, `private-key.pem` (Opaque) is present.
+- Namespaces the service account may not list secrets in: a namespace where listing secrets is denied (HTTP 403) is
+  skipped and the other namespaces are inventoried. The job then completes with a **Warning** that names the skipped
+  namespaces. Certificates in a skipped namespace are not part of that inventory, so Keyfactor Command no longer lists
+  them for this store. If no namespace can be listed at all, the job fails and nothing is submitted.
 
 ### Storepath Patterns
 - `<cluster_name>`
@@ -2293,6 +2297,18 @@ Job inputs received from Command: JobId=... JobHistoryId=... Capability='CertSto
 - Secret fields (`ServerUsername`, `ServerPassword`, `StorePassword`, `PrivateKeyPassword`) are only logged as `NULL`, `EMPTY` or `PRESENT`; their values and lengths are never logged. Store and job properties are printed in clear only if they're known non-secret fields; any other property (including reenrollment `subjectText`/`SANs`, which can contain personal data) is presence-only, and reenrollment SANs are reduced to a count per SAN type.
 - Values printed in clear are single-quoted, with `\`, `'`, control, bidi and zero-width characters escaped (as `\uXXXX`); property keys also escape spaces, `=`, `,`, `{` and `}`.
 - A certificate deployed **with** its private key normally arrives as `looksLike=PKCS12` with `PrivateKeyPassword=PRESENT`. A deployment **without** a private key arrives as `looksLike=DER_X509` with `PrivateKeyPassword=NULL` (or `EMPTY`); either is expected for a key-less deployment.
+
+### Audit log records
+
+Secret access is logged at `Information` level as single-line `AUDIT` records, which can be correlated with Keyfactor Command by `JobHistoryId`:
+
+- `AUDIT store_access: JobType=... Capability=... StorePath=... Namespace=... SecretName=... JobHistoryId=... Outcome=...` at the start and end of every Inventory, Management and Discovery job. `Outcome` is `STARTED`, then `COMPLETED`, `WARNING` or `FAILED`, matching the result reported to Command.
+- `AUDIT secret_read`, `secret_write` (`Operation=CREATE`/`UPDATE`) and `secret_delete` for each secret read, written or deleted, for every store type (including the `K8SJKS`/`K8SPKCS12` keystore secret and a buddy password secret).
+- `AUDIT secret_list: Namespace=... Count=... Outcome=...` for each namespace whose secrets are listed (`K8SCluster`/`K8SNS` inventory and discovery). A list returns the data of every secret in the namespace, so it is recorded like a read.
+- `K8SCluster`/`K8SNS` inventory also writes one `AUDIT secret_read: ... Source=LIST` record for each secret it inventories from a list response.
+- `AUDIT discovery_scope: JobHistoryId=... Namespaces=... Ignored=... Found=...` for every discovery job, because the `store_access` record of a discovery job carries the default namespace rather than the namespaces searched.
+
+Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.
 
 ### "Certificate data is a PKCS12/PFX file but could not be decrypted" (or "could not be loaded")
 

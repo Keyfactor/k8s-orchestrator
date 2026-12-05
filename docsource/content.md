@@ -114,6 +114,18 @@ Job inputs received from Command: JobId=... JobHistoryId=... Capability='CertSto
 - Values printed in clear are single-quoted, with `\`, `'`, control, bidi and zero-width characters escaped (as `\uXXXX`); property keys also escape spaces, `=`, `,`, `{` and `}`.
 - A certificate deployed **with** its private key normally arrives as `looksLike=PKCS12` with `PrivateKeyPassword=PRESENT`. A deployment **without** a private key arrives as `looksLike=DER_X509` with `PrivateKeyPassword=NULL` (or `EMPTY`); either is expected for a key-less deployment.
 
+### Audit log records
+
+Secret access is logged at `Information` level as single-line `AUDIT` records, which can be correlated with Keyfactor Command by `JobHistoryId`:
+
+- `AUDIT store_access: JobType=... Capability=... StorePath=... Namespace=... SecretName=... JobHistoryId=... Outcome=...` at the start and end of every Inventory, Management and Discovery job. `Outcome` is `STARTED`, then `COMPLETED`, `WARNING` or `FAILED`, matching the result reported to Command.
+- `AUDIT secret_read`, `secret_write` (`Operation=CREATE`/`UPDATE`) and `secret_delete` for each secret read, written or deleted, for every store type (including the `K8SJKS`/`K8SPKCS12` keystore secret and a buddy password secret).
+- `AUDIT secret_list: Namespace=... Count=... Outcome=...` for each namespace whose secrets are listed (`K8SCluster`/`K8SNS` inventory and discovery). A list returns the data of every secret in the namespace, so it is recorded like a read.
+- `K8SCluster`/`K8SNS` inventory also writes one `AUDIT secret_read: ... Source=LIST` record for each secret it inventories from a list response.
+- `AUDIT discovery_scope: JobHistoryId=... Namespaces=... Ignored=... Found=...` for every discovery job, because the `store_access` record of a discovery job carries the default namespace rather than the namespaces searched.
+
+Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.
+
 ### "Certificate data is a PKCS12/PFX file but could not be decrypted" (or "could not be loaded")
 
 The job received a PKCS12/PFX payload that could not be opened. The message says which password state was received (`not supplied (NULL)`, `empty`, or present):
