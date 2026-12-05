@@ -90,8 +90,26 @@ public abstract class SecretHandlerBase : ISecretHandler
     /// <inheritdoc />
     public abstract List<InventoryEntry> GetInventoryEntries(long jobId);
 
+    private readonly List<string> _inventoryWarnings = new();
+
     /// <inheritdoc />
-    public virtual IReadOnlyList<string> InventoryWarnings => Array.Empty<string>();
+    public IReadOnlyList<string> InventoryWarnings => _inventoryWarnings;
+
+    /// <summary>Clears the warnings of a previous <see cref="GetInventoryEntries"/> call.</summary>
+    protected void ResetInventoryWarnings() => _inventoryWarnings.Clear();
+
+    /// <summary>Records why the current inventory is incomplete; the job then reports a Warning.</summary>
+    protected void AddInventoryWarning(string warning) => _inventoryWarnings.Add(warning);
+
+    /// <summary>
+    /// "a, b, c and N more": at most <paramref name="max"/> names, so a job result stays readable when many
+    /// namespaces or secrets are affected. The full list is in the log.
+    /// </summary>
+    protected static string BoundedNameList(IReadOnlyCollection<string> names, int max = 10)
+    {
+        var named = string.Join(", ", names.Take(max));
+        return names.Count > max ? $"{named} and {names.Count - max} more" : named;
+    }
 
     /// <inheritdoc />
     public abstract bool HasPrivateKey();
@@ -126,7 +144,19 @@ public abstract class SecretHandlerBase : ISecretHandler
             var passwordNamespace = pathParts.Length > 1 ? pathParts[0] : Context.KubeNamespace;
             var passwordSecretName = pathParts.Length > 1 ? pathParts[^1] : pathParts[0];
 
-            var buddySecret = KubeClient.ReadBuddyPass(passwordSecretName, passwordNamespace);
+            V1Secret buddySecret;
+            try
+            {
+                buddySecret = KubeClient.ReadBuddyPass(passwordSecretName, passwordNamespace);
+            }
+            catch (StoreNotFoundException)
+            {
+                // A missing PASSWORD secret is not a missing store: rethrown as StoreNotFoundException, inventory would
+                // submit an empty inventory as Success and Command would remove every alias of the keystore.
+                throw new InvalidK8SSecretException(
+                    $"The store password secret '{passwordNamespace}/{passwordSecretName}' (StorePasswordPath) was not " +
+                    "found; the keystore cannot be opened. Create the secret or correct StorePasswordPath.");
+            }
             if (buddySecret?.Data != null)
             {
                 var fieldName = Context.PasswordFieldName ?? "password";

@@ -78,7 +78,9 @@ public class NamespaceSecretHandler : SecretHandlerBase
             var tlsEntries = new List<InventoryEntry>();
             var opaqueEntries = new List<InventoryEntry>();
             var errors = new List<string>();
+            var failedSecrets = new List<string>();
             var targetNamespace = Context.KubeNamespace;
+            ResetInventoryWarnings();
 
             // One namespace list and one secret list for the namespace; the listed secrets (with data) are handed
             // to the inner handlers so no secret is read again (GitHub issue #104). Each secret is converted to its
@@ -87,7 +89,8 @@ public class NamespaceSecretHandler : SecretHandlerBase
             // used to order them.
             foreach (var found in KubeClient.EnumerateNamespaceInventorySecrets(targetNamespace))
             {
-                ProcessSecretEntry(found, found.Kind == "tls" ? tlsEntries : opaqueEntries, errors, jobId);
+                ProcessSecretEntry(found, found.Kind == "tls" ? tlsEntries : opaqueEntries, errors, failedSecrets,
+                    jobId);
             }
 
             var entries = tlsEntries.Concat(opaqueEntries).ToList();
@@ -96,6 +99,10 @@ public class NamespaceSecretHandler : SecretHandlerBase
             {
                 Logger.LogWarning("Errors processing {Count} secrets: {Errors}",
                     errors.Count, string.Join("; ", errors));
+                // Only the secret locations go to Command; the error details stay in the log.
+                AddInventoryWarning(
+                    $"Inventory is incomplete: {failedSecrets.Count} secret(s) could not be read " +
+                    $"({BoundedNameList(failedSecrets)}); see the orchestrator log");
             }
 
             return entries;
@@ -206,6 +213,7 @@ public class NamespaceSecretHandler : SecretHandlerBase
         KubeCertificateManagerClient.DiscoveredSecret found,
         List<InventoryEntry> entries,
         List<string> errors,
+        List<string> failedSecrets,
         long jobId)
     {
         try
@@ -228,6 +236,7 @@ public class NamespaceSecretHandler : SecretHandlerBase
         catch (Exception ex)
         {
             errors.Add($"{found.Location}: {ex.Message}");
+            failedSecrets.Add($"{found.Namespace}/{found.Name}");
         }
     }
 

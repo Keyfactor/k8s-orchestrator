@@ -1310,10 +1310,15 @@ public class KubeCertificateManagerClient
             _logger.LogError("K8S secret {SecretName} in namespace {Namespace} has no data", secretName, namespaceName);
             throw new InvalidK8SSecretException($"K8S secret {namespaceName}/secrets/{secretName} is empty.");
         }
-        catch (HttpOperationException e)
+        catch (HttpOperationException e) when (e.Response?.StatusCode != HttpStatusCode.NotFound)
         {
-            if (e.Response.StatusCode != HttpStatusCode.NotFound) throw e;
-
+            // Not a 404 (e.g. 403 Forbidden): report the real status and keep the original stack trace.
+            _logger.LogError("Reading K8S secret {NamespaceName}/secrets/{SecretName} failed with HTTP {Status}",
+                namespaceName, secretName, (int?)e.Response?.StatusCode);
+            throw;
+        }
+        catch (HttpOperationException)
+        {
             // var output = new JksSecret()
             // {
             //     Secret = new V1Secret(),

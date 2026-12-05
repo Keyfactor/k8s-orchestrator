@@ -149,7 +149,12 @@ public abstract class InventoryBase : K8SJobBase, IInventoryJobExtension
 
         try
         {
-            submitInventory.Invoke(inventoryItems);
+            // The callback reports whether Command accepted the submission; false is a failed submission.
+            if (!submitInventory.Invoke(inventoryItems))
+            {
+                return FailJob("Failed to submit inventory: the submission was not accepted", jobHistoryId);
+            }
+
             Logger.LogInformation("Successfully submitted inventory");
             if (inventoryItems.Count == 0)
             {

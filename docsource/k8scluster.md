@@ -16,9 +16,12 @@ have specific keys in the Kubernetes secret.
 - Private key: a secret is reported as having a private key when `tls.key` (TLS) or one of `tls.key`, `key`,
   `private-key`, `key.pem`, `private-key.pem` (Opaque) is present.
 - Namespaces the service account may not list secrets in: a namespace where listing secrets is denied (HTTP 403) is
-  skipped and the other namespaces are inventoried. The job then completes with a **Warning** that names the skipped
-  namespaces. Certificates in a skipped namespace are not part of that inventory, so Keyfactor Command no longer lists
-  them for this store. If no namespace can be listed at all, the job fails and nothing is submitted.
+  skipped and the other namespaces are inventoried. The job then completes with a **Warning** that names up to 10 of
+  the skipped namespaces; every skipped namespace is logged as `AUDIT secret_list ... Outcome=FAILED:403`.
+  Certificates in a skipped namespace are not part of that inventory, so Keyfactor Command no longer lists them for
+  this store. If no namespace can be listed at all, the job fails and nothing is submitted.
+- A secret that cannot be read during inventory is left out and the job completes with a **Warning** naming up to 10
+  such secrets (the error details are in the orchestrator log). The same applies to `K8SNS` inventory.
 
 ### Storepath Patterns
 - `<cluster_name>`

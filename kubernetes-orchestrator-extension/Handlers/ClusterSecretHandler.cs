@@ -68,11 +68,6 @@ public class ClusterSecretHandler : SecretHandlerBase
         return entries.ToDictionary(e => e.Alias, e => e.Certificates);
     }
 
-    private List<string> _inventoryWarnings = new();
-
-    /// <inheritdoc />
-    public override IReadOnlyList<string> InventoryWarnings => _inventoryWarnings;
-
     /// <inheritdoc />
     public override List<InventoryEntry> GetInventoryEntries(long jobId)
     {
@@ -84,7 +79,8 @@ public class ClusterSecretHandler : SecretHandlerBase
             var opaqueEntries = new List<InventoryEntry>();
             var errors = new List<string>();
             var skippedNamespaces = new List<string>();
-            _inventoryWarnings = new List<string>();
+            var failedSecrets = new List<string>();
+            ResetInventoryWarnings();
 
             // One namespace list and one secret list per namespace; the listed secrets (with data) are handed to
             // the inner handlers so no secret is read again (GitHub issue #104). The client streams one namespace
@@ -96,7 +92,8 @@ public class ClusterSecretHandler : SecretHandlerBase
             // cluster inventory; the job then reports a Warning naming it.
             foreach (var found in KubeClient.EnumerateClusterInventorySecrets(skippedNamespaces))
             {
-                ProcessSecretEntry(found, found.Kind == "tls" ? tlsEntries : opaqueEntries, errors, jobId);
+                ProcessSecretEntry(found, found.Kind == "tls" ? tlsEntries : opaqueEntries, errors, failedSecrets,
+                    jobId);
             }
 
             var entries = tlsEntries.Concat(opaqueEntries).ToList();
@@ -104,13 +101,10 @@ public class ClusterSecretHandler : SecretHandlerBase
             if (skippedNamespaces.Count > 0)
             {
                 // Bounded: on a namespace-scoped service account this can be most of the cluster. Each skipped
-                // namespace is also logged individually at Warning by the client.
-                const int maxNamed = 10;
-                var named = string.Join(", ", skippedNamespaces.Take(maxNamed));
-                var more = skippedNamespaces.Count > maxNamed ? $" and {skippedNamespaces.Count - maxNamed} more" : "";
-                _inventoryWarnings.Add(
+                // namespace is also logged individually at Warning by the client and has its own secret_list record.
+                AddInventoryWarning(
                     $"Inventory is incomplete: the service account is not allowed to list secrets in " +
-                    $"{skippedNamespaces.Count} namespace(s) ({named}{more}); " +
+                    $"{skippedNamespaces.Count} namespace(s) ({BoundedNameList(skippedNamespaces)}); " +
                     "certificates in those namespaces were not inventoried");
             }
 
@@ -118,6 +112,10 @@ public class ClusterSecretHandler : SecretHandlerBase
             {
                 Logger.LogWarning("Errors processing {Count} secrets: {Errors}",
                     errors.Count, string.Join("; ", errors));
+                // Only the secret locations go to Command; the error details stay in the log.
+                AddInventoryWarning(
+                    $"Inventory is incomplete: {failedSecrets.Count} secret(s) could not be read " +
+                    $"({BoundedNameList(failedSecrets)}); see the orchestrator log");
             }
 
             return entries;
@@ -234,6 +232,7 @@ public class ClusterSecretHandler : SecretHandlerBase
         KubeCertificateManagerClient.DiscoveredSecret found,
         List<InventoryEntry> entries,
         List<string> errors,
+        List<string> failedSecrets,
         long jobId)
     {
         try
@@ -257,6 +256,7 @@ public class ClusterSecretHandler : SecretHandlerBase
         catch (Exception ex)
         {
             errors.Add($"{found.Location}: {ex.Message}");
+            failedSecrets.Add($"{found.Namespace}/{found.Name}");
         }
     }
 

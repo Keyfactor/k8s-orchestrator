@@ -77,7 +77,8 @@ public abstract class DiscoveryBase : K8SJobBase, IDiscoveryJobExtension
             // Get custom allowed keys from job properties (additive to the handler defaults)
             var customKeys = MergeWithDefaultKeys(GetCustomAllowedKeys(config));
             Logger.LogDebug("Discovery namespaces: '{Namespaces}', custom allowed keys: [{Keys}]",
-                namespacesCsv, string.Join(", ", customKeys ?? Array.Empty<string>()));
+                LogEscaping.Escape(namespacesCsv),
+                string.Join(", ", (customKeys ?? Array.Empty<string>()).Select(LogEscaping.Escape)));
 
             var ignoredDirs = GetIgnoredNamespaces(config);
 
@@ -101,7 +102,8 @@ public abstract class DiscoveryBase : K8SJobBase, IDiscoveryJobExtension
             if (droppedStores.Count > 0)
                 Logger.LogDebug(
                     "Dropped {Count} discovered location(s) in ignored namespaces [{IgnoredDirs}]: {Dropped}",
-                    droppedStores.Count, string.Join(", ", ignoredDirs), string.Join(", ", droppedStores));
+                    droppedStores.Count, string.Join(", ", ignoredDirs.Select(LogEscaping.Escape)),
+                    string.Join(", ", droppedStores.Select(LogEscaping.Escape)));
 
             Logger.LogInformation("Discovered {Count} stores", discoveredStores.Count);
             if (discoveredStores.Count == 0)
@@ -182,7 +184,7 @@ public abstract class DiscoveryBase : K8SJobBase, IDiscoveryJobExtension
         }
 
         var csv = string.Join(",", namespaces.Distinct(StringComparer.Ordinal));
-        Logger?.LogDebug("Discovery will search namespaces: {Namespaces}", csv);
+        Logger?.LogDebug("Discovery will search namespaces: {Namespaces}", LogEscaping.Escape(csv));
         return csv;
     }
 
@@ -225,7 +227,7 @@ public abstract class DiscoveryBase : K8SJobBase, IDiscoveryJobExtension
         var raw = TryGetJobProperty(config?.JobProperties, IgnoredDirsKeys);
         var ignored = SplitList(raw, ',', ';').Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         Logger?.LogDebug("Discovery 'Directories to ignore' (ignoreddirs): [{IgnoredDirs}]",
-            string.Join(", ", ignored));
+            string.Join(", ", ignored.Select(LogEscaping.Escape)));
         return ignored;
     }
 
