@@ -2300,15 +2300,15 @@ Job inputs received from Command: JobId=... JobHistoryId=... Capability='CertSto
 
 ### Audit log records
 
-Secret access is logged at `Information` level as single-line `AUDIT` records, which can be correlated with Keyfactor Command by `JobHistoryId`:
+Secret access is logged at `Information` level as single-line `AUDIT` records. Every record carries the Keyfactor Command `JobHistoryId` of the job that made the call, so records from jobs that run at the same time can be told apart and correlated with Command:
 
 - `AUDIT store_access: JobType=... Capability=... StorePath=... Namespace=... SecretName=... JobHistoryId=... Outcome=...` at the start and end of every Inventory, Management and Discovery job. `Outcome` is `STARTED`, then `COMPLETED`, `WARNING` or `FAILED`, matching the result reported to Command.
-- `AUDIT secret_read`, `secret_write` (`Operation=CREATE`/`UPDATE`) and `secret_delete` for each secret read, written or deleted, for every store type (including the `K8SJKS`/`K8SPKCS12` keystore secret and a buddy password secret).
-- `AUDIT secret_list: Namespace=... Count=... Outcome=...` for each namespace whose secrets are listed (`K8SCluster`/`K8SNS` inventory and discovery). A list returns the data of every secret in the namespace, so it is recorded like a read.
-- `K8SCluster`/`K8SNS` inventory also writes one `AUDIT secret_read: ... Source=LIST` record for each secret it inventories from a list response.
-- `AUDIT discovery_scope: JobHistoryId=... Namespaces=... Ignored=... Found=...` for every discovery job, because the `store_access` record of a discovery job carries the default namespace rather than the namespaces searched.
+- `AUDIT secret_read: SecretName=... Namespace=... Found=... JobHistoryId=... Outcome=...`, `AUDIT secret_write: Operation=CREATE|UPDATE SecretName=... Namespace=... JobHistoryId=... Outcome=...` and `AUDIT secret_delete: SecretName=... Namespace=... JobHistoryId=... Outcome=...` for each secret read, written or deleted, for every store type (including the `K8SJKS`/`K8SPKCS12` keystore secret and a buddy password secret).
+- `AUDIT secret_list: Namespace=... Count=... JobHistoryId=... Outcome=...` for each list call on a namespace's secrets (`K8SCluster`/`K8SNS` inventory and discovery). A list returns the data of every secret in the namespace, so it is recorded like a read.
+- `K8SCluster`/`K8SNS` inventory also writes one `AUDIT secret_read: ... Source=LIST ...` record for each secret it inventories from a list response.
+- `AUDIT discovery_scope: JobHistoryId=... Namespaces=... Ignored=...` at the start of every discovery job, before any secret is listed, because the `store_access` record of a discovery job carries the default namespace rather than the namespaces searched.
 
-Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.
+Records are written after the Kubernetes API call returns. `Outcome` is `SUCCESS`, `NOT_FOUND` (a read of a secret that does not exist), or `FAILED:<HTTP status>` / `FAILED:<error type>` for a call that failed, so a denied or failed attempt is recorded and never looks like a completed change. A call that is retried after a connection error leaves one record per attempt. Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.
 
 ### "Certificate data is a PKCS12/PFX file but could not be decrypted" (or "could not be loaded")
 

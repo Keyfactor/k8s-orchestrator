@@ -74,6 +74,24 @@ public class ClusterInventoryForbiddenNamespaceTests
     }
 
     [Fact]
+    public void ClusterHandler_ManyForbiddenNamespaces_WarningNamesAtMostTen()
+    {
+        var forbidden = Enumerable.Range(1, 12).Select(i => $"locked-{i:D2}").ToArray();
+        var secrets = Secrets();
+        secrets.AddRange(forbidden.Select(ns => MockedKubeClientFactory.Secret(ns, "s", "kubernetes.io/tls",
+            secrets[0].Data)));
+        var kube = MockedKubeClientFactory.Create(secrets, forbiddenSecretListNamespaces: forbidden);
+        var handler = new ClusterSecretHandler(kube.Client, new Mock<ILogger>().Object, Context("app-a"));
+
+        handler.GetInventoryEntries(1);
+
+        var warning = Assert.Single(handler.InventoryWarnings);
+        Assert.Contains("12 namespace(s)", warning);
+        Assert.Contains("locked-10 and 2 more", warning);
+        Assert.DoesNotContain("locked-11", warning);
+    }
+
+    [Fact]
     public void ClusterHandler_NoForbiddenNamespace_HasNoWarnings()
     {
         var kube = MockedKubeClientFactory.Create(Secrets());

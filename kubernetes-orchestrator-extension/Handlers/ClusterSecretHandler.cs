@@ -103,9 +103,14 @@ public class ClusterSecretHandler : SecretHandlerBase
 
             if (skippedNamespaces.Count > 0)
             {
+                // Bounded: on a namespace-scoped service account this can be most of the cluster. Each skipped
+                // namespace is also logged individually at Warning by the client.
+                const int maxNamed = 10;
+                var named = string.Join(", ", skippedNamespaces.Take(maxNamed));
+                var more = skippedNamespaces.Count > maxNamed ? $" and {skippedNamespaces.Count - maxNamed} more" : "";
                 _inventoryWarnings.Add(
                     $"Inventory is incomplete: the service account is not allowed to list secrets in " +
-                    $"{skippedNamespaces.Count} namespace(s) ({string.Join(", ", skippedNamespaces)}); " +
+                    $"{skippedNamespaces.Count} namespace(s) ({named}{more}); " +
                     "certificates in those namespaces were not inventoried");
             }
 

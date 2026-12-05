@@ -181,10 +181,14 @@ public abstract class SecretHandlerBase : ISecretHandler
         _prefetchedSecret = secret;
         // One secret_read record per secret, as a direct read through SecretOperations.GetSecret writes, so the
         // audit trail shows which secrets an inventory read even though they came from a list call.
+        // Same shape as the SecretOperations records, plus Source=LIST.
         Logger.LogInformation(
-            "AUDIT secret_read: SecretName={SecretName} Namespace={Namespace} Found={Found} Source={Source}",
+            "AUDIT secret_read: SecretName={SecretName} Namespace={Namespace} Found={Found} Source={Source} " +
+            "JobHistoryId={JobHistoryId} Outcome={Outcome}",
             LogEscaping.EscapeUnquoted(Context.KubeSecretName), LogEscaping.EscapeUnquoted(Context.KubeNamespace),
-            secret != null, "LIST");
+            secret != null, "LIST",
+            KubeClient.AuditJobHistoryId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "NONE",
+            secret != null ? "SUCCESS" : "NOT_FOUND");
     }
 
     /// <summary>

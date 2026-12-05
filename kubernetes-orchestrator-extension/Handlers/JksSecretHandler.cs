@@ -79,7 +79,7 @@ public class JksSecretHandler : SecretHandlerBase
             var k8sData = KubeClient.GetJksSecret(
                 Context.KubeSecretName,
                 Context.KubeNamespace,
-                "", Context.PasswordFieldName ?? "",
+                Context.PasswordSecretPath ?? "", Context.PasswordFieldName ?? "",
                 keys.ToList());
 
             var serializer = new JksCertificateStoreSerializer(null);

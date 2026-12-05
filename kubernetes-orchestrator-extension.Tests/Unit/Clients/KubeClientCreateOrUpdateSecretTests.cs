@@ -295,7 +295,7 @@ public class KubeClientCreateOrUpdateSecretTests
 
         CallCreateOrUpdate(client);
 
-        Assert.Contains($"AUDIT secret_write: Operation=CREATE SecretName={SecretName} Namespace={Namespace}", log.Messages);
+        Assert.Contains($"AUDIT secret_write: Operation=CREATE SecretName={SecretName} Namespace={Namespace} JobHistoryId=NONE Outcome=SUCCESS", log.Messages);
     }
 
     [Fact]
@@ -311,8 +311,44 @@ public class KubeClientCreateOrUpdateSecretTests
         CallCreateOrUpdate(client);
 
         Assert.Equal(2, log.Messages.FindAll(m =>
-            m == $"AUDIT secret_read: SecretName={SecretName} Namespace={Namespace} Found=True").Count);
-        Assert.Contains($"AUDIT secret_write: Operation=UPDATE SecretName={SecretName} Namespace={Namespace}", log.Messages);
+            m == $"AUDIT secret_read: SecretName={SecretName} Namespace={Namespace} Found=True JobHistoryId=NONE Outcome=SUCCESS").Count);
+        Assert.Contains($"AUDIT secret_write: Operation=UPDATE SecretName={SecretName} Namespace={Namespace} JobHistoryId=NONE Outcome=SUCCESS", log.Messages);
+    }
+
+    [Fact]
+    public void CreateFails_Forbidden_WritesFailedRecordAndNoSuccessRecord()
+    {
+        var log = new CapturingLogger();
+        var k8sMock = new Mock<IKubernetes>();
+        var core = SetupCoreV1(k8sMock);
+        SetupRead(core, MakeHttpException(HttpStatusCode.NotFound));
+        SetupCreate(core, MakeHttpException(HttpStatusCode.Forbidden));
+        var client = CreateClientWithMock(k8sMock.Object, log);
+        client.AuditJobHistoryId = 4242;
+
+        Assert.Throws<HttpOperationException>(() => CallCreateOrUpdate(client));
+
+        var writes = log.Messages.FindAll(m => m.StartsWith("AUDIT secret_write:"));
+        Assert.Equal(new[]
+        {
+            $"AUDIT secret_write: Operation=CREATE SecretName={SecretName} Namespace={Namespace} JobHistoryId=4242 Outcome=FAILED:403"
+        }, writes);
+    }
+
+    [Fact]
+    public void ReadFails_Forbidden_WritesFailedReadRecord()
+    {
+        var log = new CapturingLogger();
+        var k8sMock = new Mock<IKubernetes>();
+        var core = SetupCoreV1(k8sMock);
+        SetupRead(core, MakeHttpException(HttpStatusCode.Forbidden));
+        var client = CreateClientWithMock(k8sMock.Object, log);
+
+        Assert.Throws<HttpOperationException>(() => CallCreateOrUpdate(client));
+
+        Assert.Contains(
+            $"AUDIT secret_read: SecretName={SecretName} Namespace={Namespace} Found=False JobHistoryId=NONE Outcome=FAILED:403",
+            log.Messages);
     }
 
     #endregion

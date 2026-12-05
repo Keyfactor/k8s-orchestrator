@@ -122,6 +122,21 @@ public class KubeClientCaseHandlingTests
     }
 
     [Fact]
+    public void GetPkcs12Secret_PasswordInSeparateSecret_SameNamedKeystoreFieldIsKept()
+    {
+        // With StorePasswordPath set, PasswordFieldName names a field of the separate password secret, so a
+        // keystore field with the same name in this secret is a keystore and must not be skipped.
+        var secret = MockedKubeClientFactory.Secret("ns", "ps", "Opaque",
+            new Dictionary<string, byte[]> { ["store.pfx"] = Bytes });
+        var client = MockedKubeClientFactory.Create(new[] { secret }).Client;
+
+        var result = client.GetPkcs12Secret("ps", "ns", password: "ns/pfx-password", passwordPath: "store.pfx",
+            allowedKeys: new List<string> { "p12", "pfx", "pkcs12" });
+
+        Assert.Equal(new[] { "store.pfx" }, result.Inventory.Keys);
+    }
+
+    [Fact]
     public void GetJksSecret_PasswordFieldMatchIsCaseSensitive_DifferentlyCasedKeystoreFieldIsKept()
     {
         // Kubernetes data keys are case-sensitive: only the exact configured name is the password field.

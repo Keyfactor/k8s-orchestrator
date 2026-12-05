@@ -55,6 +55,19 @@ public class KubeCertificateManagerClient
     private SecretOperations _secretOperations;
 
     /// <summary>
+    /// Command JobHistoryId of the job using this client; written into every secret AUDIT record so concurrent
+    /// jobs' records can be told apart. Set by the job after the client is created.
+    /// </summary>
+    public long? AuditJobHistoryId
+    {
+        get => _secretOperations?.JobHistoryId;
+        set
+        {
+            if (_secretOperations != null) _secretOperations.JobHistoryId = value;
+        }
+    }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="KubeCertificateManagerClient"/> class.
     /// </summary>
     /// <param name="kubeconfig">JSON-formatted kubeconfig containing cluster, user, and context information.</param>
@@ -414,7 +427,7 @@ public class KubeCertificateManagerClient
         if (existingSecret == null)
         {
             var errMsg =
-                $"Update {secretType} secret {secretName} in Kubernetes namespace {namespaceName} on {GetHost()} failed. Also unable to read secret, please verify credentials have correct access.";
+                $"Update {secretType} secret {secretName} in Kubernetes namespace {namespaceName} on {GetHost()} failed: the secret no longer exists (it was deleted after it was found). Retry the job.";
             _logger.LogError(errMsg);
             throw new Exception(errMsg);
         }
@@ -1230,10 +1243,11 @@ public class KubeCertificateManagerClient
     /// </summary>
     /// <param name="secretName">Name of the Kubernetes secret.</param>
     /// <param name="namespaceName">Namespace containing the secret.</param>
-    /// <param name="password">Password for the JKS store.</param>
+    /// <param name="password">The store's <c>StorePasswordPath</c> (callers pass the separate password secret path here, empty when the password is not in a separate secret). Not used to open the keystore.</param>
     /// <param name="passwordPath">
     /// The store's <c>PasswordFieldName</c> (callers pass the field name here). A data field with exactly this name
-    /// holds a password, not a keystore, and is never selected even if its name contains an allowed key.
+    /// holds a password, not a keystore, and is never selected even if its name contains an allowed key, unless
+    /// <paramref name="password"/> names a separate password secret (the field name then refers to that secret).
     /// </param>
     /// <param name="allowedKeys">List of allowed file extensions/keys (defaults to jks).</param>
     /// <returns>JksSecret object containing the secret data.</returns>
@@ -1271,7 +1285,7 @@ public class KubeCertificateManagerClient
                     var isJksField = allowedKeys.Any(allowedKey => sField.Contains(allowedKey, StringComparison.OrdinalIgnoreCase));
 
                     if (!isJksField) continue;
-                    if (IsPasswordField(secretFieldName, passwordPath)) continue;
+                    if (string.IsNullOrEmpty(password) && IsPasswordField(secretFieldName, passwordPath)) continue;
 
                     _logger.LogTrace("Key {FieldName} is in list of allowed keys", secretFieldName);
                     var data = secret.Data[secretFieldName];
@@ -1324,10 +1338,11 @@ public class KubeCertificateManagerClient
     /// </summary>
     /// <param name="secretName">Name of the Kubernetes secret.</param>
     /// <param name="namespaceName">Namespace containing the secret.</param>
-    /// <param name="password">Password for the PKCS12 store.</param>
+    /// <param name="password">The store's <c>StorePasswordPath</c> (callers pass the separate password secret path here, empty when the password is not in a separate secret). Not used to open the keystore.</param>
     /// <param name="passwordPath">
     /// The store's <c>PasswordFieldName</c> (callers pass the field name here). A data field with exactly this name
-    /// holds a password, not a keystore, and is never selected even if its name contains an allowed key.
+    /// holds a password, not a keystore, and is never selected even if its name contains an allowed key, unless
+    /// <paramref name="password"/> names a separate password secret (the field name then refers to that secret).
     /// </param>
     /// <param name="allowedKeys">List of allowed file extensions/keys (defaults to p12, pfx, pkcs12).</param>
     /// <returns>Pkcs12Secret object containing the secret data.</returns>
@@ -1346,6 +1361,12 @@ public class KubeCertificateManagerClient
             var secret = _secretOperations.GetSecret(secretName, namespaceName)
                          ?? throw KeystoreSecretNotFound(secretName, namespaceName);
             _logger.LogTrace("Finished calling CoreV1.ReadNamespacedSecret()");
+            if (secret.Data == null)
+            {
+                // Same as GetJksSecret: a clear error instead of a NullReferenceException.
+                _logger.LogError("K8S secret {SecretName} in namespace {Namespace} has no data", secretName, namespaceName);
+                throw new InvalidK8SSecretException($"K8S secret {namespaceName}/secrets/{secretName} is empty.");
+            }
             _logger.LogTrace("secret.Data.Keys.Count: {Count}", secret.Data.Keys.Count);
 
             allowedKeys ??= new List<string> { "pkcs12", "p12", "P12", "PKCS12", "pfx", "PFX" };
@@ -1360,7 +1381,7 @@ public class KubeCertificateManagerClient
                 var isPkcs12Field = allowedKeys.Any(allowedKey => sField.Contains(allowedKey, StringComparison.OrdinalIgnoreCase));
 
                 if (!isPkcs12Field) continue;
-                if (IsPasswordField(secretFieldName, passwordPath)) continue;
+                if (string.IsNullOrEmpty(password) && IsPasswordField(secretFieldName, passwordPath)) continue;
 
                 _logger.LogTrace("Key {FieldName} is in list of allowed keys", secretFieldName);
                 var data = secret.Data[secretFieldName];
@@ -1381,12 +1402,16 @@ public class KubeCertificateManagerClient
             _logger.LogTrace("Exiting GetPkcs12Secret()");
             return output;
         }
+        catch (HttpOperationException e) when (e.Response?.StatusCode == HttpStatusCode.NotFound)
+        {
+            throw KeystoreSecretNotFound(secretName, namespaceName);
+        }
         catch (HttpOperationException e)
         {
-            _logger.LogError("K8S secret not found {NamespaceName}/secrets/{SecretName}", namespaceName, secretName);
-            if (e.Response.StatusCode != HttpStatusCode.NotFound) throw e;
-
-            throw new StoreNotFoundException($"K8S secret not found {namespaceName}/secrets/{secretName}");
+            // Not a 404 (e.g. 403 Forbidden): report the real status instead of "not found".
+            _logger.LogError("Reading K8S secret {NamespaceName}/secrets/{SecretName} failed with HTTP {Status}",
+                namespaceName, secretName, (int?)e.Response?.StatusCode);
+            throw;
         }
     }
 

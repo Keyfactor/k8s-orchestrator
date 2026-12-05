@@ -44,20 +44,24 @@ public class DiscoveryRegressionTests
     {
         private readonly IEnumerable<V1Secret> _secrets;
         private readonly IEnumerable<string> _namespaces;
+        private readonly IEnumerable<string> _forbidden;
         public readonly CapturingLogger CapturedLog = new();
         public string NamespacesPassedToHandler { get; private set; }
 
-        public FakeClusterTlsDiscovery(IEnumerable<V1Secret> secrets, IEnumerable<string> namespaces)
+        public FakeClusterTlsDiscovery(IEnumerable<V1Secret> secrets, IEnumerable<string> namespaces,
+            IEnumerable<string> forbiddenSecretListNamespaces = null)
             : base(new Mock<IPAMSecretResolver>().Object)
         {
             _secrets = secrets;
             _namespaces = namespaces;
+            _forbidden = forbiddenSecretListNamespaces;
             Logger = CapturedLog;
         }
 
         protected override string GetNamespacesToSearch(DiscoveryJobConfiguration config)
         {
-            MockedKubeClientFactory.Attach(KubeClient, _secrets, _namespaces, allowSecretReads: false);
+            MockedKubeClientFactory.Attach(KubeClient, _secrets, _namespaces, allowSecretReads: false,
+                forbiddenSecretListNamespaces: _forbidden);
             NamespacesPassedToHandler = base.GetNamespacesToSearch(config);
             return NamespacesPassedToHandler;
         }
@@ -286,5 +290,23 @@ public class DiscoveryRegressionTests
         Assert.Empty(discovered);
         Assert.Contains(discovery.CapturedLog.Entries,
             e => e.Level == LogLevel.Warning && e.Message.Contains("Discovery found 0 stores"));
+    }
+
+    [Fact]
+    public void Discovery_ForbiddenNamespace_ScopeRecordIsWrittenBeforeTheJobFails()
+    {
+        var secrets = new List<V1Secret> { TlsSecret("team-a", "web-tls"), TlsSecret("kube-system", "webhook-tls") };
+        var discovery = new FakeClusterTlsDiscovery(secrets, new[] { "team-a", "kube-system" },
+            forbiddenSecretListNamespaces: new[] { "kube-system" });
+
+        var result = discovery.ProcessJob(CustomerConfig("team-a,kube-system", "ns-x"), _ => true);
+
+        Assert.Equal(OrchestratorJobStatusJobResult.Failure, result.Result);
+        var messages = discovery.CapturedLog.Entries.Select(e => e.Message).ToList();
+        var scope = messages.FindIndex(m =>
+            m == "AUDIT discovery_scope: JobHistoryId=42 Namespaces=team-a,kube-system Ignored=ns-x");
+        var failed = messages.FindIndex(m => m.StartsWith("AUDIT store_access:") && m.EndsWith("Outcome=FAILED"));
+        Assert.True(scope >= 0, "discovery_scope record missing");
+        Assert.True(failed > scope, "discovery_scope must precede the FAILED store_access record");
     }
 }

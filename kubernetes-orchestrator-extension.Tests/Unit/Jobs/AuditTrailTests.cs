@@ -93,17 +93,18 @@ public class AuditTrailTests
         var log = new CapturingLogger();
         var kube = MockedKubeClientFactory.Create(TlsSecrets());
         UseLogger(kube, log);
+        kube.Client.AuditJobHistoryId = 77;
 
         var entries = new ClusterSecretHandler(kube.Client, log, Context("audit-a")).GetInventoryEntries(1);
 
         Assert.Equal(3, entries.Count);
         var lists = log.Audit("secret_list");
-        Assert.Contains("AUDIT secret_list: Namespace=audit-a Count=2 Outcome=SUCCESS", lists);
-        Assert.Contains("AUDIT secret_list: Namespace=audit-b Count=1 Outcome=SUCCESS", lists);
+        Assert.Contains("AUDIT secret_list: Namespace=audit-a Count=2 JobHistoryId=77 Outcome=SUCCESS", lists);
+        Assert.Contains("AUDIT secret_list: Namespace=audit-b Count=1 JobHistoryId=77 Outcome=SUCCESS", lists);
 
         var reads = log.Audit("secret_read");
         Assert.Equal(3, reads.Count);
-        Assert.All(reads, r => Assert.EndsWith("Found=True Source=LIST", r));
+        Assert.All(reads, r => Assert.EndsWith("Found=True Source=LIST JobHistoryId=77 Outcome=SUCCESS", r));
         Assert.Contains(reads, r => r.Contains("SecretName=web-3 Namespace=audit-b "));
     }
 
@@ -119,7 +120,7 @@ public class AuditTrailTests
         Assert.Throws<HttpOperationException>(() => new SecretOperations(k8s, log).ListSecrets("audit-a"));
 
         var line = Assert.Single(log.Audit("secret_list"));
-        Assert.Equal("AUDIT secret_list: Namespace=audit-a Count=0 Outcome=FAILED:HttpOperationException", line);
+        Assert.Equal("AUDIT secret_list: Namespace=audit-a Count=0 JobHistoryId=NONE Outcome=FAILED:403", line);
     }
 
     [Fact]
@@ -135,7 +136,7 @@ public class AuditTrailTests
 
         kube.Client.GetJksSecret("jks-store", "ks-ns");
 
-        Assert.Equal("AUDIT secret_read: SecretName=jks-store Namespace=ks-ns Found=True",
+        Assert.Equal("AUDIT secret_read: SecretName=jks-store Namespace=ks-ns Found=True JobHistoryId=NONE Outcome=SUCCESS",
             Assert.Single(log.Audit("secret_read")));
     }
 
@@ -149,7 +150,7 @@ public class AuditTrailTests
         Assert.Throws<Keyfactor.Extensions.Orchestrator.K8S.Jobs.StoreNotFoundException>(
             () => kube.Client.GetPkcs12Secret("p12-store", "ks-ns"));
 
-        Assert.Equal("AUDIT secret_read: SecretName=p12-store Namespace=ks-ns Found=False",
+        Assert.Equal("AUDIT secret_read: SecretName=p12-store Namespace=ks-ns Found=False JobHistoryId=NONE Outcome=NOT_FOUND",
             Assert.Single(log.Audit("secret_read")));
     }
 

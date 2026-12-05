@@ -81,6 +81,15 @@ public abstract class DiscoveryBase : K8SJobBase, IDiscoveryJobExtension
 
             var ignoredDirs = GetIgnoredNamespaces(config);
 
+            // The store_access record carries the job's default namespace, not what discovery searches; record the
+            // requested scope separately, BEFORE any secret is listed, so it is present even if discovery fails.
+            Logger.LogInformation(
+                "AUDIT discovery_scope: JobHistoryId={JobHistoryId} Namespaces={Namespaces} Ignored={Ignored}",
+                config.JobHistoryId,
+                // Escape each name, keep ',' as the list separator (namespace names cannot contain ',').
+                string.Join(",", (namespacesCsv ?? "").Split(',').Select(LogEscaping.EscapeUnquoted)),
+                string.Join(",", ignoredDirs.Select(LogEscaping.EscapeUnquoted)));
+
             // Discover stores via handler. The ignored namespaces are handed to the handler so they are excluded
             // BEFORE any secrets are listed: a service account that cannot list secrets in an ignored namespace
             // (e.g. kube-system) must not fail the job when the user asked to skip that namespace.
@@ -95,13 +104,6 @@ public abstract class DiscoveryBase : K8SJobBase, IDiscoveryJobExtension
                     droppedStores.Count, string.Join(", ", ignoredDirs), string.Join(", ", droppedStores));
 
             Logger.LogInformation("Discovered {Count} stores", discoveredStores.Count);
-            // The store_access record carries the job's default namespace, not what discovery searched; record the
-            // requested scope separately so the audit trail shows which namespaces this job read.
-            Logger.LogInformation(
-                "AUDIT discovery_scope: JobHistoryId={JobHistoryId} Namespaces={Namespaces} Ignored={Ignored} " +
-                "Found={Found}",
-                config.JobHistoryId, LogEscaping.EscapeUnquoted(namespacesCsv ?? ""),
-                LogEscaping.EscapeUnquoted(string.Join(",", ignoredDirs)), discoveredStores.Count);
             if (discoveredStores.Count == 0)
                 Logger.LogWarning(
                     "Discovery found 0 stores. Namespaces searched: '{Namespaces}'; namespaces ignored: [{IgnoredDirs}]. " +
