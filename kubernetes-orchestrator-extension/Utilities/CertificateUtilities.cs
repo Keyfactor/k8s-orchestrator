@@ -715,7 +715,21 @@ public static class CertificateUtilities
     /// <param name="pkcs12Data">PKCS12 store bytes</param>
     /// <param name="password">Store password</param>
     /// <returns>Loaded PKCS12 store</returns>
-    public static Pkcs12Store LoadPkcs12Store(byte[] pkcs12Data, string password)
+    public static Pkcs12Store LoadPkcs12Store(byte[] pkcs12Data, string password) =>
+        LoadPkcs12Store(pkcs12Data, password, isFormatProbe: false);
+
+    /// <summary>
+    /// Load a PKCS12 store from bytes.
+    /// </summary>
+    /// <param name="pkcs12Data">PKCS12 store bytes</param>
+    /// <param name="password">Store password</param>
+    /// <param name="isFormatProbe">
+    /// True when the caller is only testing whether the data is PKCS12 (e.g. JobCertificateParser trying PKCS12
+    /// before PEM/DER). A load failure is then expected for DER/PEM payloads, so it is logged at Debug without a
+    /// stack trace; the caller is responsible for logging a real failure. False logs failures at Error.
+    /// </param>
+    /// <returns>Loaded PKCS12 store</returns>
+    public static Pkcs12Store LoadPkcs12Store(byte[] pkcs12Data, string password, bool isFormatProbe)
     {
         Logger.LogTrace("LoadPkcs12Store called with {ByteCount} bytes", pkcs12Data?.Length ?? 0);
         Logger.LogTrace("Password: {Password}", LoggingUtilities.RedactPassword(password));
@@ -742,7 +756,10 @@ public static class CertificateUtilities
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "Error loading PKCS12 store: {Message}", ex.Message);
+            if (isFormatProbe)
+                Logger.LogDebug("PKCS12 load attempt failed ({ExceptionType}): {Message}", ex.GetType().Name, ex.Message);
+            else
+                Logger.LogError(ex, "Error loading PKCS12 store: {Message}", ex.Message);
             throw;
         }
     }
