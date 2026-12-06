@@ -154,7 +154,7 @@ public abstract class SecretHandlerBase : ISecretHandler
                 // A missing PASSWORD secret is not a missing store: rethrown as StoreNotFoundException, inventory would
                 // submit an empty inventory as Success and Command would remove every alias of the keystore.
                 throw new InvalidK8SSecretException(
-                    $"The store password secret '{passwordNamespace}/{passwordSecretName}' (StorePasswordPath) was not " +
+                    $"The store password secret '{LogEscaping.Escape(passwordNamespace)}/{LogEscaping.Escape(passwordSecretName)}' (StorePasswordPath) was not " +
                     "found; the keystore cannot be opened. Create the secret or correct StorePasswordPath.");
             }
             if (buddySecret?.Data != null)

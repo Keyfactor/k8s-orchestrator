@@ -90,10 +90,23 @@ public abstract class InventoryBase : K8SJobBase, IInventoryJobExtension
         catch (StoreNotFoundException ex)
         {
             Logger.LogWarning("Store not found: {Message}", ex.Message);
-            LogStoreAccessAudit("COMPLETED", config.JobHistoryId);
-            // Return empty inventory for not found stores (common during initial setup)
-            submitInventory.Invoke(new List<CurrentInventoryItem>());
-            return SuccessJob(config.JobHistoryId, $"Store not found: {ex.Message}");
+            // Return empty inventory for not found stores (common during initial setup). The audit record is written
+            // after the submission so it reflects whether Command accepted it.
+            JobResult notFoundResult;
+            try
+            {
+                notFoundResult = submitInventory.Invoke(new List<CurrentInventoryItem>())
+                    ? SuccessJob(config.JobHistoryId, $"Store not found: {ex.Message}")
+                    : FailJob("Failed to submit inventory: the submission was not accepted", config.JobHistoryId);
+            }
+            catch (Exception submitEx)
+            {
+                Logger.LogError(submitEx, "Failed to submit inventory: {Message}", submitEx.Message);
+                notFoundResult = FailJob($"Failed to submit inventory: {submitEx.Message}", config.JobHistoryId);
+            }
+
+            LogStoreAccessAudit(AuditOutcome(notFoundResult), config.JobHistoryId);
+            return notFoundResult;
         }
         catch (Exception ex)
         {

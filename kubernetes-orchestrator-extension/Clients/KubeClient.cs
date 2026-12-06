@@ -802,9 +802,14 @@ public class KubeCertificateManagerClient
 
         var matched = FilterNamespaces(namespaces, new[] { namespaceName }, allKeywordIsWildcard: false).ToList();
         if (matched.Count == 0)
+        {
             _logger.LogWarning(
                 "Namespace '{Requested}' does not exist among the {Count} namespaces in the cluster",
                 LogEscaping.Escape(namespaceName), namespaces.Count);
+            // Reported as "Store not found" (like a missing store secret) rather than "No certificates found".
+            throw new StoreNotFoundException(
+                $"Kubernetes namespace '{LogEscaping.Escape(namespaceName)}' does not exist in the cluster.");
+        }
 
         return EnumerateInventorySecretsIn(matched, clusterName);
     }
@@ -1197,8 +1202,10 @@ public class KubeCertificateManagerClient
 
     private StoreNotFoundException KeystoreSecretNotFound(string secretName, string namespaceName)
     {
-        _logger.LogError("K8S secret {SecretName} not found in namespace {NamespaceName}", secretName, namespaceName);
-        return new StoreNotFoundException($"K8S secret not found {namespaceName}/secrets/{secretName}");
+        _logger.LogError("K8S secret {SecretName} not found in namespace {NamespaceName}",
+            LogEscaping.Escape(secretName), LogEscaping.Escape(namespaceName));
+        return new StoreNotFoundException(
+            $"K8S secret not found {LogEscaping.Escape(namespaceName)}/secrets/{LogEscaping.Escape(secretName)}");
     }
 
     /// <summary>
@@ -1318,7 +1325,7 @@ public class KubeCertificateManagerClient
         {
             // Not a 404 (e.g. 403 Forbidden): report the real status and keep the original stack trace.
             _logger.LogError("Reading K8S secret {NamespaceName}/secrets/{SecretName} failed with HTTP {Status}",
-                namespaceName, secretName, (int?)e.Response?.StatusCode);
+                LogEscaping.Escape(namespaceName), LogEscaping.Escape(secretName), (int?)e.Response?.StatusCode);
             throw;
         }
         catch (HttpOperationException)
@@ -1419,7 +1426,7 @@ public class KubeCertificateManagerClient
         {
             // Not a 404 (e.g. 403 Forbidden): report the real status instead of "not found".
             _logger.LogError("Reading K8S secret {NamespaceName}/secrets/{SecretName} failed with HTTP {Status}",
-                namespaceName, secretName, (int?)e.Response?.StatusCode);
+                LogEscaping.Escape(namespaceName), LogEscaping.Escape(secretName), (int?)e.Response?.StatusCode);
             throw;
         }
     }

@@ -1505,6 +1505,13 @@ module "cluster_store" {
 In order for certificates of type `Opaque` to be inventoried as `K8SJKS` store types, they must have specific keys in
 the Kubernetes secret.
 - Valid Keys: `*.jks`
+- A data field whose name contains an allowed key (for example `jks-password` or `PfxPassword`) is still not read
+  as a keystore when it is the field named by `PasswordFieldName` and the password is kept in this secret (no
+  `StorePasswordPath`).
+- When `StorePasswordPath` is set and that password secret does not exist, inventory and management jobs fail with
+  a message naming the password secret. Nothing is submitted, so Command keeps the store's existing inventory.
+- A Management Add into an existing secret that has no data creates a new keystore in it. Inventory of such a secret
+  fails with `secret is empty`.
 
 ### Storepath Patterns
 - `<namespace_name>/<secret_name>`
@@ -1659,6 +1666,10 @@ have specific keys in the Kubernetes secret.
   key) contributes no inventory entry and is logged at Debug level only.
 - Private key: a secret is reported as having a private key when `tls.key` (TLS) or one of `tls.key`, `key`,
   `private-key`, `key.pem`, `private-key.pem` (Opaque) is present.
+- A secret that cannot be read during inventory is left out, and the job completes with a **Warning** naming up to 10
+  such secrets (the error details are in the orchestrator log).
+- If the store's namespace does not exist in the cluster, the job reports `Store not found` and submits an empty
+  inventory. If the service account may not list secrets in the namespace (HTTP 403), the job fails.
 
 ### Storepath Patterns
 
@@ -1787,6 +1798,13 @@ module "ns_store" {
 In order for certificates of type `Opaque` to be inventoried as `K8SPKCS12` store types, they must have specific keys in
 the Kubernetes secret.
 - Valid Keys: `*.pfx`, `*.pkcs12`, `*.p12`
+- A data field whose name contains an allowed key (for example `jks-password` or `PfxPassword`) is still not read
+  as a keystore when it is the field named by `PasswordFieldName` and the password is kept in this secret (no
+  `StorePasswordPath`).
+- When `StorePasswordPath` is set and that password secret does not exist, inventory and management jobs fail with
+  a message naming the password secret. Nothing is submitted, so Command keeps the store's existing inventory.
+- A Management Add into an existing secret that has no data creates a new keystore in it. Inventory of such a secret
+  fails with `secret is empty`.
 
 ### Storepath Patterns
 
@@ -2312,7 +2330,7 @@ Secret access is logged at `Information` level as single-line `AUDIT` records. E
 - `AUDIT secret_read: SecretName=... Namespace=... Found=... JobHistoryId=... Outcome=...`, `AUDIT secret_write: Operation=CREATE|UPDATE SecretName=... Namespace=... JobHistoryId=... Outcome=...` and `AUDIT secret_delete: SecretName=... Namespace=... JobHistoryId=... Outcome=...` for each secret read, written or deleted, for every store type (including the `K8SJKS`/`K8SPKCS12` keystore secret and a buddy password secret).
 - `AUDIT secret_list: Namespace=... Count=... JobHistoryId=... Outcome=...` for each list call on a namespace's secrets (`K8SCluster`/`K8SNS` inventory and discovery). A list returns the data of every secret in the namespace, so it is recorded like a read.
 - `K8SCluster`/`K8SNS` inventory also writes one `AUDIT secret_read: ... Source=LIST ...` record for each secret it inventories from a list response.
-- `AUDIT discovery_scope: JobHistoryId=... Namespaces=... Ignored=...` at the start of every discovery job, before any secret is listed, because the `store_access` record of a discovery job carries the default namespace rather than the namespaces searched.
+- `AUDIT discovery_scope: JobHistoryId=... Namespaces=... Ignored=...` once a discovery job has resolved which namespaces to search, before any secret is listed (a job that fails before that, e.g. on invalid settings, has only its `store_access` records), because the `store_access` record of a discovery job carries the default namespace rather than the namespaces searched.
 
 Records are written after the Kubernetes API call returns. `Outcome` is `SUCCESS`, `NOT_FOUND` (a read of a secret that does not exist), or `FAILED:<HTTP status>` / `FAILED:<error type>` for a call that failed, so a denied or failed attempt is recorded and never looks like a completed change. A call that is retried after a connection error leaves one record per attempt. Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.
 

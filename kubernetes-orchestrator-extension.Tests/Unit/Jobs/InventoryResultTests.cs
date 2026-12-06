@@ -21,6 +21,8 @@ using Microsoft.Extensions.Logging;
 using Moq;
 using Xunit;
 using JksInventory = Keyfactor.Extensions.Orchestrator.K8S.Jobs.StoreTypes.K8SJKS.Inventory;
+using NamespaceInventory = Keyfactor.Extensions.Orchestrator.K8S.Jobs.StoreTypes.K8SNS.Inventory;
+using TlsInventory = Keyfactor.Extensions.Orchestrator.K8S.Jobs.StoreTypes.K8STLSSecr.Inventory;
 using KeyType = Keyfactor.Orchestrators.K8S.Tests.Helpers.CertificateTestHelper.KeyType;
 using SecretInventory = Keyfactor.Extensions.Orchestrator.K8S.Jobs.StoreTypes.K8SSecret.Inventory;
 
@@ -69,6 +71,43 @@ public class InventoryResultTests
         protected override List<InventoryEntry> GetInventoryEntries(long jobId)
         {
             MockedKubeClientFactory.Attach(KubeClient, _secrets);
+            return base.GetInventoryEntries(jobId);
+        }
+    }
+
+    private sealed class FakeTlsInventory : TlsInventory
+    {
+        private readonly IEnumerable<V1Secret> _secrets;
+        private readonly string[] _forbiddenReads;
+
+        public FakeTlsInventory(IEnumerable<V1Secret> secrets, params string[] forbiddenReads)
+            : base(new Mock<IPAMSecretResolver>().Object)
+        {
+            _secrets = secrets;
+            _forbiddenReads = forbiddenReads;
+            Logger = new Mock<ILogger>().Object;
+        }
+
+        protected override List<InventoryEntry> GetInventoryEntries(long jobId)
+        {
+            MockedKubeClientFactory.Attach(KubeClient, _secrets, forbiddenSecretReads: _forbiddenReads);
+            return base.GetInventoryEntries(jobId);
+        }
+    }
+
+    private sealed class FakeNamespaceInventory : NamespaceInventory
+    {
+        private readonly IEnumerable<V1Secret> _secrets;
+
+        public FakeNamespaceInventory(IEnumerable<V1Secret> secrets) : base(new Mock<IPAMSecretResolver>().Object)
+        {
+            _secrets = secrets;
+            Logger = new Mock<ILogger>().Object;
+        }
+
+        protected override List<InventoryEntry> GetInventoryEntries(long jobId)
+        {
+            MockedKubeClientFactory.Attach(KubeClient, _secrets, namespaces: new[] { "default" });
             return base.GetInventoryEntries(jobId);
         }
     }
@@ -123,6 +162,54 @@ public class InventoryResultTests
 
         Assert.Equal(OrchestratorJobStatusJobResult.Failure, result.Result);
         Assert.Contains("not accepted", result.FailureMessage);
+    }
+
+    [Theory]
+    [InlineData("K8STLSSecr", "tls_secret", "kubernetes.io/tls")]
+    [InlineData("K8SSecret", "secret", "Opaque")]
+    public void SingleSecretInventory_ReadForbidden_FailsWithoutSubmitting(string capability, string kubeType, string secretType)
+    {
+        // Regression: a 403 reading the store secret was reported as "store not found", so the job submitted an empty
+        // inventory as Success and Command removed the certificate.
+        var secret = MockedKubeClientFactory.Secret(Ns, "store", secretType, new Dictionary<string, byte[]> { ["tls.crt"] = CertPem() });
+        var submitted = false;
+        var config = Config(capability, $"{Ns}/store", $"{{\"KubeSecretType\":\"{kubeType}\"}}");
+
+        var result = new FakeTlsInventory(new[] { secret }, $"{Ns}/store").ProcessJob(config, _ =>
+        {
+            submitted = true;
+            return true;
+        });
+
+        Assert.Equal(OrchestratorJobStatusJobResult.Failure, result.Result);
+        Assert.False(submitted);
+    }
+
+    [Fact]
+    public void Inventory_StoreNotFound_SubmissionNotAccepted_ReportsFailure()
+    {
+        var result = new FakeSecretInventory(new List<V1Secret>())
+            .ProcessJob(Config("K8SSecret", $"{Ns}/missing", "{\"KubeSecretType\":\"secret\"}"), _ => false);
+
+        Assert.Equal(OrchestratorJobStatusJobResult.Failure, result.Result);
+        Assert.Contains("not accepted", result.FailureMessage);
+    }
+
+    [Fact]
+    public void NamespaceInventory_NamespaceDoesNotExist_ReportsStoreNotFound()
+    {
+        var submitted = new List<CurrentInventoryItem>();
+        var result = new FakeNamespaceInventory(new List<V1Secret>())
+            .ProcessJob(Config("K8SNS", "missing-ns", "{\"KubeSecretType\":\"namespace\"}"), items =>
+            {
+                submitted.AddRange(items);
+                return true;
+            });
+
+        Assert.Equal(OrchestratorJobStatusJobResult.Success, result.Result);
+        Assert.Contains("Store not found", result.FailureMessage);
+        Assert.Contains("missing-ns", result.FailureMessage);
+        Assert.Empty(submitted);
     }
 
     #region Unreadable secrets in K8SCluster / K8SNS inventory

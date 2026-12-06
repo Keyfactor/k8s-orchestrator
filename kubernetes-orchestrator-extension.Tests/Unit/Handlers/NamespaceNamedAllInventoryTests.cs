@@ -103,11 +103,13 @@ public class NamespaceNamedAllInventoryTests
     }
 
     [Fact]
-    public void NamespaceInventory_MissingNamespace_ReturnsNothing()
+    public void NamespaceInventory_MissingNamespace_IsStoreNotFoundAndListsNothing()
     {
+        // Reported as "Store not found" by the inventory job (empty inventory + message), not "No certificates found".
         var kube = Cluster();
 
-        Assert.Empty(NamespaceInventory(kube, "does-not-exist"));
+        Assert.Throws<Keyfactor.Extensions.Orchestrator.K8S.Jobs.StoreNotFoundException>(
+            () => NamespaceInventory(kube, "does-not-exist"));
         Assert.Empty(kube.ListedSecretNamespaces);
     }
 

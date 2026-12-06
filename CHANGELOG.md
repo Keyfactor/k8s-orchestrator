@@ -33,6 +33,11 @@
 - fix(inventory): **Behaviour change.** A missing store password secret (`StorePasswordPath`) fails `K8SJKS`/`K8SPKCS12` inventory with a message naming the secret. It was reported as "store not found", so the job submitted an empty inventory as Success and Command removed every alias of the keystore.
 - fix(inventory): **Behaviour change.** `K8SCluster`/`K8SNS` inventory completes with a **Warning** naming up to 10 secrets that could not be read (the error details stay in the orchestrator log). Previously these secrets were left out and the job reported Success.
 - fix(inventory): An inventory submission that Command does not accept fails the job (and its `AUDIT store_access` record) instead of reporting Success.
+- fix(inventory): **Behaviour change.** `K8STLSSecr`/`K8SSecret` inventory fails when reading the store secret fails with anything other than 404 (for example 403 after an RBAC change). It was reported as "not found", so the job submitted an empty inventory as Success and Command removed the certificate.
+- fix(inventory): When a store is not found, the empty inventory submission is checked like any other: a submission Command does not accept fails the job, and the `AUDIT store_access` record is written after the submission.
+- fix(discovery): A discovery submission that Command does not accept fails the job (`AUDIT store_access ... Outcome=FAILED`) instead of reporting Success.
+- fix(inventory): A `K8SNS` store whose namespace does not exist reports `Store not found: Kubernetes namespace ... does not exist` instead of "No certificates found".
+- fix(management): A `K8SJKS`/`K8SPKCS12` Add into an existing secret that has no data creates a new keystore in it instead of failing (PKCS12 previously failed with a `NullReferenceException`).
 - fix(logging): `K8SJKS` keystore reads that fail with a status other than 404 keep the original stack trace and log the real status.
 - fix(logging): The namespace values from `Directories to search` and the `K8SNS` store namespace are escaped in the discovery and inventory warnings and debug lines, like other values from Command.
 

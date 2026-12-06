@@ -60,7 +60,9 @@ public class TlsSecretHandler : SecretHandlerBase
             var secret = GetSecret();
             return ExtractCertificatesFromSecret(secret);
         }
-        catch (HttpOperationException)
+        // Only a 404 means the store does not exist. Any other API error (403, 5xx, ...) must fail the job: reported as
+        // "not found", inventory would submit an empty inventory as Success and Command would remove the certificates.
+        catch (HttpOperationException ex) when (ex.Response?.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
             Logger.LogError("Kubernetes TLS secret '{Name}' was not found in namespace '{Namespace}'",
                 Context.KubeSecretName, Context.KubeNamespace);

@@ -105,7 +105,7 @@ public class ClusterSecretHandler : SecretHandlerBase
                 // cases where the result is likely not what the store owner expects. These go first so they lead the
                 // job's message in Command.
                 var totalNamespaces = listedNamespaces.Count + skippedNamespaces.Count;
-                if (entries.Count == 0)
+                if (entries.Count == 0 && failedSecrets.Count == 0)
                 {
                     AddInventoryWarning(
                         $"No certificates were inventoried: the service account could list secrets in only " +

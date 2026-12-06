@@ -309,4 +309,17 @@ public class DiscoveryRegressionTests
         Assert.True(scope >= 0, "discovery_scope record missing");
         Assert.True(failed > scope, "discovery_scope must precede the FAILED store_access record");
     }
+
+    [Fact]
+    public void Discovery_SubmissionNotAccepted_ReportsFailure()
+    {
+        var discovery = new FakeClusterTlsDiscovery(new List<V1Secret> { TlsSecret("team-a", "web-tls") }, new[] { "team-a" });
+
+        var result = discovery.ProcessJob(CustomerConfig(), _ => false);
+
+        Assert.Equal(OrchestratorJobStatusJobResult.Failure, result.Result);
+        Assert.Contains("not accepted", result.FailureMessage);
+        Assert.Contains(discovery.CapturedLog.Entries,
+            e => e.Message.StartsWith("AUDIT store_access:") && e.Message.EndsWith("Outcome=FAILED"));
+    }
 }

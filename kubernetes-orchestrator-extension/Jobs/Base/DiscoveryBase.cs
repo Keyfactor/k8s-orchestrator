@@ -114,8 +114,13 @@ public abstract class DiscoveryBase : K8SJobBase, IDiscoveryJobExtension
                     "account can list namespaces and secrets",
                     LogEscaping.Escape(namespacesCsv), string.Join(", ", ignoredDirs.Select(LogEscaping.Escape)));
 
-            // Submit discovered stores
-            submitDiscovery.Invoke(discoveredStores);
+            // Submit discovered stores; the callback reports whether Command accepted the submission.
+            if (!submitDiscovery.Invoke(discoveredStores))
+            {
+                LogStoreAccessAudit("FAILED", config.JobHistoryId);
+                return FailJob("Failed to submit discovery results: the submission was not accepted",
+                    config.JobHistoryId);
+            }
 
             LogStoreAccessAudit("COMPLETED", config.JobHistoryId);
             return SuccessJob(config.JobHistoryId);
