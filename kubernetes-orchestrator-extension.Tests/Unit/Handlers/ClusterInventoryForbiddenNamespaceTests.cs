@@ -85,10 +85,38 @@ public class ClusterInventoryForbiddenNamespaceTests
 
         handler.GetInventoryEntries(1);
 
-        var warning = Assert.Single(handler.InventoryWarnings);
-        Assert.Contains("12 namespace(s)", warning);
+        var warning = Assert.Single(handler.InventoryWarnings, w => w.Contains("12 namespace(s)"));
         Assert.Contains("locked-10 and 2 more", warning);
         Assert.DoesNotContain("locked-11", warning);
+    }
+
+    [Fact]
+    public void ClusterHandler_OnlyAnEmptyNamespaceListable_LeadsWithNoCertificatesWarning()
+    {
+        // Namespace-scoped service account: it can list only "default", which holds no certificates.
+        var kube = MockedKubeClientFactory.Create(Secrets(), namespaces: new[] { "default" },
+            forbiddenSecretListNamespaces: new[] { "app-a", "kube-system", "app-b" });
+        var handler = new ClusterSecretHandler(kube.Client, new Mock<ILogger>().Object, Context("app-a"));
+
+        Assert.Empty(handler.GetInventoryEntries(1));
+
+        Assert.Equal(2, handler.InventoryWarnings.Count);
+        var first = handler.InventoryWarnings[0];
+        Assert.StartsWith("No certificates were inventoried", first);
+        Assert.Contains("only 1 of 4 namespace(s) (default)", first);
+        Assert.Contains("namespace-scoped", first);
+    }
+
+    [Fact]
+    public void ClusterHandler_MostNamespacesForbidden_WarnsServiceAccountLooksNamespaceScoped()
+    {
+        var kube = MockedKubeClientFactory.Create(Secrets(), forbiddenSecretListNamespaces: new[] { "kube-system", "app-b" });
+        var handler = new ClusterSecretHandler(kube.Client, new Mock<ILogger>().Object, Context("app-a"));
+
+        Assert.Single(handler.GetInventoryEntries(1));
+
+        Assert.Equal(2, handler.InventoryWarnings.Count);
+        Assert.StartsWith("The service account could list secrets in only 1 of 3 namespace(s)", handler.InventoryWarnings[0]);
     }
 
     [Fact]
@@ -126,6 +154,9 @@ public class ClusterInventoryForbiddenNamespaceTests
         private readonly IEnumerable<V1Secret> _secrets;
         private readonly string[] _forbidden;
 
+        /// <summary>Extra (secret-less) namespaces that exist in the fake cluster.</summary>
+        public IEnumerable<string> Namespaces { get; init; }
+
         public FakeClusterInventory(IEnumerable<V1Secret> secrets, params string[] forbidden)
             : base(new Mock<IPAMSecretResolver>().Object)
         {
@@ -136,7 +167,7 @@ public class ClusterInventoryForbiddenNamespaceTests
 
         protected override List<InventoryEntry> GetInventoryEntries(long jobId)
         {
-            MockedKubeClientFactory.Attach(KubeClient, _secrets, forbiddenSecretListNamespaces: _forbidden);
+            MockedKubeClientFactory.Attach(KubeClient, _secrets, Namespaces, forbiddenSecretListNamespaces: _forbidden);
             return base.GetInventoryEntries(jobId);
         }
     }
@@ -170,6 +201,25 @@ public class ClusterInventoryForbiddenNamespaceTests
             $"Expected Warning but got {result.Result}: {result.FailureMessage}");
         Assert.Contains("kube-system", result.FailureMessage);
         Assert.Equal(2, submitted.Count);
+    }
+
+    [Fact]
+    public void ClusterInventoryJob_OnlyAnEmptyNamespaceListable_CompletesWithWarningMessage()
+    {
+        var submitted = new List<CurrentInventoryItem>();
+
+        // "default" exists but holds no secrets, so it is the only namespace that can be listed.
+        var job = new FakeClusterInventory(Secrets(), "app-a", "kube-system", "app-b") { Namespaces = new[] { "default" } };
+        var result = job
+            .ProcessJob(Config(), items =>
+            {
+                submitted.AddRange(items);
+                return true;
+            });
+
+        Assert.Equal(OrchestratorJobStatusJobResult.Warning, result.Result);
+        Assert.StartsWith("No certificates were inventoried", result.FailureMessage);
+        Assert.Empty(submitted);
     }
 
     [Fact]

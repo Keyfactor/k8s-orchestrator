@@ -90,7 +90,8 @@ public class ClusterSecretHandler : SecretHandlerBase
             // used to order them.
             // A namespace the service account may not list secrets in (403) is skipped rather than failing the whole
             // cluster inventory; the job then reports a Warning naming it.
-            foreach (var found in KubeClient.EnumerateClusterInventorySecrets(skippedNamespaces))
+            var listedNamespaces = new List<string>();
+            foreach (var found in KubeClient.EnumerateClusterInventorySecrets(skippedNamespaces, listedNamespaces))
             {
                 ProcessSecretEntry(found, found.Kind == "tls" ? tlsEntries : opaqueEntries, errors, failedSecrets,
                     jobId);
@@ -100,6 +101,29 @@ public class ClusterSecretHandler : SecretHandlerBase
 
             if (skippedNamespaces.Count > 0)
             {
+                // The job still completes (Warning) so the namespaces it could read are inventoried, but call out the
+                // cases where the result is likely not what the store owner expects. These go first so they lead the
+                // job's message in Command.
+                var totalNamespaces = listedNamespaces.Count + skippedNamespaces.Count;
+                if (entries.Count == 0)
+                {
+                    AddInventoryWarning(
+                        $"No certificates were inventoried: the service account could list secrets in only " +
+                        $"{listedNamespaces.Count} of {totalNamespaces} namespace(s) " +
+                        $"({BoundedNameList(listedNamespaces)}) and none of them hold certificates, so Command will " +
+                        "show no certificates for this store. The service account appears to be namespace-scoped: " +
+                        "grant it 'list secrets' in every namespace (a ClusterRole) or use K8SNS stores for the " +
+                        "namespaces it can access");
+                }
+                else if (skippedNamespaces.Count > listedNamespaces.Count)
+                {
+                    AddInventoryWarning(
+                        $"The service account could list secrets in only {listedNamespaces.Count} of " +
+                        $"{totalNamespaces} namespace(s), so most of the cluster was not inventoried. It appears to be " +
+                        "namespace-scoped: grant it 'list secrets' in every namespace (a ClusterRole) or use K8SNS " +
+                        "stores for the namespaces it can access");
+                }
+
                 // Bounded: on a namespace-scoped service account this can be most of the cluster. Each skipped
                 // namespace is also logged individually at Warning by the client and has its own secret_list record.
                 AddInventoryWarning(

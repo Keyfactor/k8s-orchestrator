@@ -774,13 +774,15 @@ public class KubeCertificateManagerClient
     /// When not null, a namespace whose secrets the service account is not allowed to list (HTTP 403) is skipped and
     /// added to this collection instead of failing the whole enumeration. When null, the 403 propagates.
     /// </param>
-    public IEnumerable<DiscoveredSecret> EnumerateClusterInventorySecrets(ICollection<string> skippedNamespaces = null)
+    /// <param name="listedNamespaces">When not null, receives every namespace whose secrets were listed.</param>
+    public IEnumerable<DiscoveredSecret> EnumerateClusterInventorySecrets(ICollection<string> skippedNamespaces = null,
+        ICollection<string> listedNamespaces = null)
     {
         var clusterName = SanitizeClusterName(GetClusterName() ?? GetHost());
         var namespaces = FetchNamespaces(clusterName).ToList();
         _logger.LogDebug("Inventorying all {Count} namespaces in the cluster", namespaces.Count);
 
-        return EnumerateInventorySecretsIn(namespaces, clusterName, skippedNamespaces);
+        return EnumerateInventorySecretsIn(namespaces, clusterName, skippedNamespaces, listedNamespaces);
     }
 
     /// <summary>
@@ -808,7 +810,8 @@ public class KubeCertificateManagerClient
     }
 
     private IEnumerable<DiscoveredSecret> EnumerateInventorySecretsIn(
-        IReadOnlyList<V1Namespace> matched, string clusterName, ICollection<string> skippedNamespaces = null)
+        IReadOnlyList<V1Namespace> matched, string clusterName, ICollection<string> skippedNamespaces = null,
+        ICollection<string> listedNamespaceNames = null)
     {
         _logger.MethodEntry(LogLevel.Debug);
         var tlsKeys = new[] { "tls.crt" };
@@ -841,6 +844,7 @@ public class KubeCertificateManagerClient
                 }
 
                 listedNamespaces++;
+                listedNamespaceNames?.Add(namespaceName);
 
                 foreach (var secret in secrets)
                 {
