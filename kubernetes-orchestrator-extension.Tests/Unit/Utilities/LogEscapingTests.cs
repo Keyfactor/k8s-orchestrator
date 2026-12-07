@@ -80,6 +80,7 @@ public class LogEscapingTests
         public AuditProbeJob(ILogger logger) : base(null)
         {
             Logger = logger;
+            AuditLogger = logger;
             Capability = "CertStores.K8SNS.Management";
         }
 

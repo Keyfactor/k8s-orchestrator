@@ -45,7 +45,16 @@ the Kubernetes secret.
 - Valid Keys: `*.jks`
 - A data field whose name contains an allowed key (for example `jks-password` or `PfxPassword`) is still not read
   as a keystore when it is the field named by `PasswordFieldName` and the password is kept in this secret (no
-  `StorePasswordPath`).
+  `StorePasswordPath`, or a `StorePasswordPath` that names this secret).
+- When `PasswordIsK8SSecret` is `true` and no `StorePasswordPath` is set, the keystore password is read from the
+  `PasswordFieldName` field of this secret. If the secret has no such field, the store password supplied by
+  Keyfactor Command is used and a warning is logged.
+- **Planned change.** A data field is currently read as a keystore when the part of its name after the last `.`
+  contains an allowed key. That is looser than discovery, which requires the name to equal an allowed key or end
+  with `.<allowed key>`. A future release will use the discovery rule for inventory and management too. Until then
+  nothing changes, but a field that is read only because of the looser rule is logged with a Warning (`is read as a
+  ... keystore only because its name contains an allowed key`). If that field is a keystore, add its exact name to
+  `CertificateDataFieldName` so it stays in the store's inventory after the change.
 - When `StorePasswordPath` is set and that password secret does not exist, inventory and management jobs fail with
   a message naming the password secret. Nothing is submitted, so Command keeps the store's existing inventory.
 - A Management Add into an existing secret that has no data creates a new keystore in it. Inventory of such a secret

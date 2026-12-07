@@ -265,6 +265,7 @@ public class NamespaceSecretHandler : SecretHandlerBase
             StorePassword = Context.StorePassword,
             PasswordSecretPath = Context.PasswordSecretPath,
             PasswordFieldName = Context.PasswordFieldName,
+            PasswordIsK8SSecret = Context.PasswordIsK8SSecret,
             SeparateChain = Context.SeparateChain,
             IncludeCertChain = Context.IncludeCertChain,
             CertificateDataFieldName = Context.CertificateDataFieldName

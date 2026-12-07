@@ -101,21 +101,35 @@ public class ClusterSecretHandler : SecretHandlerBase
 
             if (skippedNamespaces.Count > 0)
             {
-                // The job still completes (Warning) so the namespaces it could read are inventoried, but call out the
-                // cases where the result is likely not what the store owner expects. These go first so they lead the
-                // job's message in Command.
                 var totalNamespaces = listedNamespaces.Count + skippedNamespaces.Count;
-                if (entries.Count == 0 && failedSecrets.Count == 0)
+
+                // Part of the cluster could not be read and what could be read holds no certificates. Submitting
+                // that would be an empty inventory, and Command would remove every certificate of the store, so the
+                // job fails without submitting, exactly as when no namespace can be listed at all. The test is on
+                // certificates, not entries: a secret without a certificate still yields an entry, which the
+                // submission drops.
+                if (!entries.Any(e => e.Certificates is { Count: > 0 }))
                 {
-                    AddInventoryWarning(
-                        $"No certificates were inventoried: the service account could list secrets in only " +
-                        $"{listedNamespaces.Count} of {totalNamespaces} namespace(s) " +
-                        $"({BoundedNameList(listedNamespaces)}) and none of them hold certificates, so Command will " +
-                        "show no certificates for this store. The service account appears to be namespace-scoped: " +
-                        "grant it 'list secrets' in every namespace (a ClusterRole) or use K8SNS stores for the " +
-                        "namespaces it can access");
+                    var unreadable = failedSecrets.Count > 0
+                        ? $" {failedSecrets.Count} secret(s) could also not be read ({BoundedNameList(failedSecrets)})."
+                        : "";
+                    var message =
+                        "Inventory was not submitted: the service account is not allowed to list secrets in " +
+                        $"{skippedNamespaces.Count} of {totalNamespaces} namespace(s) " +
+                        $"({BoundedNameList(skippedNamespaces)}), and no certificates were found in the " +
+                        $"{listedNamespaces.Count} it could list ({BoundedNameList(listedNamespaces)}).{unreadable} " +
+                        "Submitting an empty inventory would remove every certificate of this store from Command, " +
+                        "so Command's inventory is left unchanged. The service account appears to be " +
+                        "namespace-scoped: grant it 'list secrets' in every namespace (a ClusterRole) or use K8SNS " +
+                        "stores for the namespaces it can access";
+                    Logger.LogError("{Message}", message);
+                    throw new IncompleteInventoryException(message);
                 }
-                else if (skippedNamespaces.Count > listedNamespaces.Count)
+
+                // The job still completes (Warning) so the namespaces it could read are inventoried, but call out the
+                // case where the result is likely not what the store owner expects. It goes first so it leads the
+                // job's message in Command.
+                if (skippedNamespaces.Count > listedNamespaces.Count)
                 {
                     AddInventoryWarning(
                         $"The service account could list secrets in only {listedNamespaces.Count} of " +
@@ -307,6 +321,7 @@ public class ClusterSecretHandler : SecretHandlerBase
             StorePassword = Context.StorePassword,
             PasswordSecretPath = Context.PasswordSecretPath,
             PasswordFieldName = Context.PasswordFieldName,
+            PasswordIsK8SSecret = Context.PasswordIsK8SSecret,
             SeparateChain = Context.SeparateChain,
             IncludeCertChain = Context.IncludeCertChain,
             CertificateDataFieldName = Context.CertificateDataFieldName
@@ -339,6 +354,7 @@ internal class SimpleSecretOperationContext : ISecretOperationContext
     public string StorePassword { get; init; } = string.Empty;
     public string PasswordSecretPath { get; init; } = string.Empty;
     public string PasswordFieldName { get; init; } = string.Empty;
+    public bool PasswordIsK8SSecret { get; init; }
     public bool SeparateChain { get; init; }
     public bool IncludeCertChain { get; init; }
     public string CertificateDataFieldName { get; init; } = string.Empty;

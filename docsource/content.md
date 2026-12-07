@@ -116,7 +116,7 @@ Job inputs received from Command: JobId=... JobHistoryId=... Capability='CertSto
 
 ### Audit log records
 
-Secret access is logged at `Information` level as single-line `AUDIT` records. Every record carries the Keyfactor Command `JobHistoryId` of the job that made the call, so records from jobs that run at the same time can be told apart and correlated with Command:
+Secret access is logged at `Information` level as single-line `AUDIT` records, all written to one logger named `Keyfactor.Extensions.Orchestrator.K8S.Audit`. Every record carries the Keyfactor Command `JobHistoryId` of the job that made the call, so records from jobs that run at the same time can be told apart and correlated with Command:
 
 - `AUDIT store_access: JobType=... Capability=... StorePath=... Namespace=... SecretName=... JobHistoryId=... Outcome=...` at the start and end of every Inventory, Management and Discovery job. `Outcome` is `STARTED`, then `COMPLETED`, `WARNING` or `FAILED`, matching the result reported to Command. A job that fails while it is being initialized (for example an unusable kubeconfig), before any secret is accessed, writes only the `FAILED` record.
 - `AUDIT secret_read: SecretName=... Namespace=... Found=... JobHistoryId=... Outcome=...`, `AUDIT secret_write: Operation=CREATE|UPDATE SecretName=... Namespace=... JobHistoryId=... Outcome=...` and `AUDIT secret_delete: SecretName=... Namespace=... JobHistoryId=... Outcome=...` for each secret read, written or deleted, for every store type (including the `K8SJKS`/`K8SPKCS12` keystore secret and a buddy password secret).
@@ -124,7 +124,26 @@ Secret access is logged at `Information` level as single-line `AUDIT` records. E
 - `K8SCluster`/`K8SNS` inventory also writes one `AUDIT secret_read: ... Source=LIST ...` record for each secret it inventories from a list response.
 - `AUDIT discovery_scope: JobHistoryId=... Namespaces=... Ignored=...` once a discovery job has resolved which namespaces to search, before any secret is listed (a job that fails before that, e.g. on invalid settings, has only its `store_access` records), because the `store_access` record of a discovery job carries the default namespace rather than the namespaces searched.
 
-Records are written after the Kubernetes API call returns. `Outcome` is `SUCCESS`, `NOT_FOUND` (a read of a secret that does not exist), or `FAILED:<HTTP status>` / `FAILED:<error type>` for a call that failed, so a denied or failed attempt is recorded and never looks like a completed change. A call that is retried after a connection error leaves one record per attempt. Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.
+Records are written after the Kubernetes API call returns. `Outcome` is `SUCCESS`, `NOT_FOUND` (a read of a secret that does not exist), or `FAILED:<HTTP status>` / `FAILED:<error type>` for a call that failed, so a denied or failed attempt is recorded and never looks like a completed change. A create, update or delete (`secret_write`, `secret_delete`) also writes a record with `Outcome=STARTED` immediately before the call, so a change that reached the cluster is on record even if the orchestrator stops before the outcome record is written. A `STARTED` record with no outcome record after it for the same job means the result of that change is unknown. A call that is retried after a connection error leaves one record per attempt. Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.
+
+The extension writes these records; whether they are kept is decided by the Universal Orchestrator's logging configuration:
+
+- The `Keyfactor.Extensions.Orchestrator.K8S.Audit` logger must stay enabled at `Info`. A logging rule that raises the level of this logger, or of all loggers, to `Warn` or above drops every audit record, with no other sign that it happened.
+- All audit records share that one logger name, so they can be kept at `Info` and sent to a separately retained target whatever level the rest of the extension logs at. For example, in the orchestrator's NLog configuration:
+
+  ```xml
+  <targets>
+    <target name="k8sAudit" xsi:type="File"
+            fileName="${basedir}/logs/k8s-audit.log"
+            archiveEvery="Day" maxArchiveFiles="400" />
+  </targets>
+  <rules>
+    <!-- Independent of the level set for other loggers. Add final="true" to keep these records out of the main log. -->
+    <logger name="Keyfactor.Extensions.Orchestrator.K8S.Audit" minlevel="Info" writeTo="k8sAudit" />
+  </rules>
+  ```
+
+  Adapt the target, path and retention to your environment. Protecting the records against modification is a property of where they are sent (for example a forwarder to a SIEM or write-once storage), not of the extension.
 
 ### "Certificate data is a PKCS12/PFX file but could not be decrypted" (or "could not be loaded")
 

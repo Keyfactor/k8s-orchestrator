@@ -1388,10 +1388,13 @@ have specific keys in the Kubernetes secret.
   skipped and the other namespaces are inventoried. The job then completes with a **Warning** that names up to 10 of
   the skipped namespaces; every skipped namespace is logged as `AUDIT secret_list ... Outcome=FAILED:403`.
   Certificates in a skipped namespace are not part of that inventory, so Keyfactor Command no longer lists them for
-  this store. If no namespace can be listed at all, the job fails and nothing is submitted.
-  When the namespaces that could be listed hold no certificates, or most namespaces were skipped, the Warning starts
-  with a message saying so: the service account appears to be namespace-scoped. Grant it `list secrets` in every
-  namespace (a ClusterRole), or use `K8SNS` stores for the namespaces it can access.
+  this store.
+  The job **fails and nothing is submitted** when no namespace can be listed at all, and also when at least one
+  namespace was skipped and the namespaces that could be listed hold no certificates. An empty inventory would make
+  Keyfactor Command remove every certificate of the store, so Command's inventory is left unchanged instead.
+  When more namespaces were skipped than listed, the Warning starts with a message saying so. In both cases the
+  service account appears to be namespace-scoped: grant it `list secrets` in every namespace (a ClusterRole), or
+  use `K8SNS` stores for the namespaces it can access.
 - A secret that cannot be read during inventory is left out and the job completes with a **Warning** naming up to 10
   such secrets (the error details are in the orchestrator log). The same applies to `K8SNS` inventory.
 
@@ -1507,7 +1510,16 @@ the Kubernetes secret.
 - Valid Keys: `*.jks`
 - A data field whose name contains an allowed key (for example `jks-password` or `PfxPassword`) is still not read
   as a keystore when it is the field named by `PasswordFieldName` and the password is kept in this secret (no
-  `StorePasswordPath`).
+  `StorePasswordPath`, or a `StorePasswordPath` that names this secret).
+- When `PasswordIsK8SSecret` is `true` and no `StorePasswordPath` is set, the keystore password is read from the
+  `PasswordFieldName` field of this secret. If the secret has no such field, the store password supplied by
+  Keyfactor Command is used and a warning is logged.
+- **Planned change.** A data field is currently read as a keystore when the part of its name after the last `.`
+  contains an allowed key. That is looser than discovery, which requires the name to equal an allowed key or end
+  with `.<allowed key>`. A future release will use the discovery rule for inventory and management too. Until then
+  nothing changes, but a field that is read only because of the looser rule is logged with a Warning (`is read as a
+  ... keystore only because its name contains an allowed key`). If that field is a keystore, add its exact name to
+  `CertificateDataFieldName` so it stays in the store's inventory after the change.
 - When `StorePasswordPath` is set and that password secret does not exist, inventory and management jobs fail with
   a message naming the password secret. Nothing is submitted, so Command keeps the store's existing inventory.
 - A Management Add into an existing secret that has no data creates a new keystore in it. Inventory of such a secret
@@ -1800,7 +1812,16 @@ the Kubernetes secret.
 - Valid Keys: `*.pfx`, `*.pkcs12`, `*.p12`
 - A data field whose name contains an allowed key (for example `jks-password` or `PfxPassword`) is still not read
   as a keystore when it is the field named by `PasswordFieldName` and the password is kept in this secret (no
-  `StorePasswordPath`).
+  `StorePasswordPath`, or a `StorePasswordPath` that names this secret).
+- When `PasswordIsK8SSecret` is `true` and no `StorePasswordPath` is set, the keystore password is read from the
+  `PasswordFieldName` field of this secret. If the secret has no such field, the store password supplied by
+  Keyfactor Command is used and a warning is logged.
+- **Planned change.** A data field is currently read as a keystore when the part of its name after the last `.`
+  contains an allowed key. That is looser than discovery, which requires the name to equal an allowed key or end
+  with `.<allowed key>`. A future release will use the discovery rule for inventory and management too. Until then
+  nothing changes, but a field that is read only because of the looser rule is logged with a Warning (`is read as a
+  ... keystore only because its name contains an allowed key`). If that field is a keystore, add its exact name to
+  `CertificateDataFieldName` so it stays in the store's inventory after the change.
 - When `StorePasswordPath` is set and that password secret does not exist, inventory and management jobs fail with
   a message naming the password secret. Nothing is submitted, so Command keeps the store's existing inventory.
 - A Management Add into an existing secret that has no data creates a new keystore in it. Inventory of such a secret
@@ -2324,7 +2345,7 @@ Job inputs received from Command: JobId=... JobHistoryId=... Capability='CertSto
 
 ### Audit log records
 
-Secret access is logged at `Information` level as single-line `AUDIT` records. Every record carries the Keyfactor Command `JobHistoryId` of the job that made the call, so records from jobs that run at the same time can be told apart and correlated with Command:
+Secret access is logged at `Information` level as single-line `AUDIT` records, all written to one logger named `Keyfactor.Extensions.Orchestrator.K8S.Audit`. Every record carries the Keyfactor Command `JobHistoryId` of the job that made the call, so records from jobs that run at the same time can be told apart and correlated with Command:
 
 - `AUDIT store_access: JobType=... Capability=... StorePath=... Namespace=... SecretName=... JobHistoryId=... Outcome=...` at the start and end of every Inventory, Management and Discovery job. `Outcome` is `STARTED`, then `COMPLETED`, `WARNING` or `FAILED`, matching the result reported to Command. A job that fails while it is being initialized (for example an unusable kubeconfig), before any secret is accessed, writes only the `FAILED` record.
 - `AUDIT secret_read: SecretName=... Namespace=... Found=... JobHistoryId=... Outcome=...`, `AUDIT secret_write: Operation=CREATE|UPDATE SecretName=... Namespace=... JobHistoryId=... Outcome=...` and `AUDIT secret_delete: SecretName=... Namespace=... JobHistoryId=... Outcome=...` for each secret read, written or deleted, for every store type (including the `K8SJKS`/`K8SPKCS12` keystore secret and a buddy password secret).
@@ -2332,7 +2353,26 @@ Secret access is logged at `Information` level as single-line `AUDIT` records. E
 - `K8SCluster`/`K8SNS` inventory also writes one `AUDIT secret_read: ... Source=LIST ...` record for each secret it inventories from a list response.
 - `AUDIT discovery_scope: JobHistoryId=... Namespaces=... Ignored=...` once a discovery job has resolved which namespaces to search, before any secret is listed (a job that fails before that, e.g. on invalid settings, has only its `store_access` records), because the `store_access` record of a discovery job carries the default namespace rather than the namespaces searched.
 
-Records are written after the Kubernetes API call returns. `Outcome` is `SUCCESS`, `NOT_FOUND` (a read of a secret that does not exist), or `FAILED:<HTTP status>` / `FAILED:<error type>` for a call that failed, so a denied or failed attempt is recorded and never looks like a completed change. A call that is retried after a connection error leaves one record per attempt. Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.
+Records are written after the Kubernetes API call returns. `Outcome` is `SUCCESS`, `NOT_FOUND` (a read of a secret that does not exist), or `FAILED:<HTTP status>` / `FAILED:<error type>` for a call that failed, so a denied or failed attempt is recorded and never looks like a completed change. A create, update or delete (`secret_write`, `secret_delete`) also writes a record with `Outcome=STARTED` immediately before the call, so a change that reached the cluster is on record even if the orchestrator stops before the outcome record is written. A `STARTED` record with no outcome record after it for the same job means the result of that change is unknown. A call that is retried after a connection error leaves one record per attempt. Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.
+
+The extension writes these records; whether they are kept is decided by the Universal Orchestrator's logging configuration:
+
+- The `Keyfactor.Extensions.Orchestrator.K8S.Audit` logger must stay enabled at `Info`. A logging rule that raises the level of this logger, or of all loggers, to `Warn` or above drops every audit record, with no other sign that it happened.
+- All audit records share that one logger name, so they can be kept at `Info` and sent to a separately retained target whatever level the rest of the extension logs at. For example, in the orchestrator's NLog configuration:
+
+  ```xml
+  <targets>
+    <target name="k8sAudit" xsi:type="File"
+            fileName="${basedir}/logs/k8s-audit.log"
+            archiveEvery="Day" maxArchiveFiles="400" />
+  </targets>
+  <rules>
+    <!-- Independent of the level set for other loggers. Add final="true" to keep these records out of the main log. -->
+    <logger name="Keyfactor.Extensions.Orchestrator.K8S.Audit" minlevel="Info" writeTo="k8sAudit" />
+  </rules>
+  ```
+
+  Adapt the target, path and retention to your environment. Protecting the records against modification is a property of where they are sent (for example a forwarder to a SIEM or write-once storage), not of the extension.
 
 ### "Certificate data is a PKCS12/PFX file but could not be decrypted" (or "could not be loaded")
 

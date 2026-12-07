@@ -68,6 +68,12 @@ public class KubeCertificateManagerClient
     }
 
     /// <summary>
+    /// Logger the AUDIT records of this client's secret calls are written to (<see cref="AuditLog.Category"/>).
+    /// Handlers use it for the audit records they write themselves, so the whole trail shares one logger.
+    /// </summary>
+    internal ILogger AuditLogger => _secretOperations?.AuditLogger ?? AuditLog.CreateLogger();
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="KubeCertificateManagerClient"/> class.
     /// </summary>
     /// <param name="kubeconfig">JSON-formatted kubeconfig containing cluster, user, and context information.</param>
@@ -1217,6 +1223,21 @@ public class KubeCertificateManagerClient
         !string.IsNullOrEmpty(passwordFieldName) && string.Equals(secretFieldName, passwordFieldName, StringComparison.Ordinal);
 
     /// <summary>
+    /// True when the store password is kept in the keystore's own secret: there is no <c>StorePasswordPath</c>, or it
+    /// names this very secret. The path is read as <c>namespace/secret</c>, or as a secret name in the store's
+    /// namespace when it has no <c>/</c>, the same way the password is later resolved from it.
+    /// </summary>
+    private static bool PasswordIsInThisSecret(string storePasswordPath, string secretName, string namespaceName)
+    {
+        if (string.IsNullOrEmpty(storePasswordPath)) return true;
+
+        var parts = storePasswordPath.Split('/');
+        var pathNamespace = parts.Length > 1 ? parts[0] : namespaceName;
+        return string.Equals(pathNamespace, namespaceName, StringComparison.Ordinal) &&
+               string.Equals(parts[^1], secretName, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// <see cref="OpaqueKeyMatch.Suffix"/>: a secret data key matches an allowed key when it equals it, or ends with
     /// <c>.&lt;allowed&gt;</c> (so the default <c>jks</c> matches <c>keystore.jks</c>, <c>p12</c> matches
     /// <c>my.p12</c>), ignoring case and surrounding whitespace.
@@ -1249,6 +1270,36 @@ public class KubeCertificateManagerClient
     }
 
     /// <summary>
+    /// True when <paramref name="fieldName"/> is a keystore field under the rule discovery uses: it equals an allowed
+    /// key or ends with <c>.&lt;allowed key&gt;</c>, ignoring case. Inventory and management still select keystore
+    /// fields with the older, looser rule (the part after the last dot CONTAINS an allowed key), so a field such as
+    /// <c>keystore-jks</c> or <c>jks-checksum</c> is selected although this returns false for it.
+    /// </summary>
+    internal static bool IsKeystoreFieldByExtension(string fieldName, IEnumerable<string> allowedKeys) =>
+        allowedKeys != null && IsAllowedDataKey(fieldName, allowedKeys.ToArray(), OpaqueKeyMatch.Suffix);
+
+    /// <summary>
+    /// Warns when a field was selected as a keystore only by the looser substring rule. Selection itself is
+    /// unchanged. The warning exists to find out, from logs and support cases, which stores depend on the substring
+    /// rule before a future release narrows it to the extension rule (see docs/ARCHITECTURE.md, "Planned: keystore
+    /// field selection").
+    /// </summary>
+    private void WarnIfSelectedBySubstringOnly(string fieldName, IEnumerable<string> allowedKeys, string storeKind,
+        string secretName, string namespaceName)
+    {
+        if (IsKeystoreFieldByExtension(fieldName, allowedKeys)) return;
+
+        _logger.LogWarning(
+            "Field '{Field}' of secret '{Namespace}/{SecretName}' is read as a {StoreKind} keystore only because its " +
+            "name contains an allowed key. A future release will read a field as a keystore only when its name " +
+            "equals an allowed key or ends with '.<allowed key>' (for example 'keystore.{Extension}'), as discovery " +
+            "already does. If this field is a keystore, add its exact name to the store's CertificateDataFieldName " +
+            "so it stays in the store's inventory. If it is not a keystore, no action is needed",
+            LogEscaping.Escape(fieldName), LogEscaping.Escape(namespaceName), LogEscaping.Escape(secretName),
+            storeKind, storeKind == "JKS" ? "jks" : "pfx");
+    }
+
+    /// <summary>
     /// Retrieves a JKS (Java KeyStore) secret from Kubernetes.
     /// Filters secret data by allowed key extensions.
     /// </summary>
@@ -1258,7 +1309,8 @@ public class KubeCertificateManagerClient
     /// <param name="passwordPath">
     /// The store's <c>PasswordFieldName</c> (callers pass the field name here). A data field with exactly this name
     /// holds a password, not a keystore, and is never selected even if its name contains an allowed key, unless
-    /// <paramref name="password"/> names a separate password secret (the field name then refers to that secret).
+    /// <paramref name="password"/> names a different password secret (the field name then refers to that secret).
+    /// A <c>StorePasswordPath</c> that names this same secret is treated like no path.
     /// </param>
     /// <param name="allowedKeys">List of allowed file extensions/keys (defaults to jks).</param>
     /// <returns>JksSecret object containing the secret data.</returns>
@@ -1296,8 +1348,10 @@ public class KubeCertificateManagerClient
                     var isJksField = allowedKeys.Any(allowedKey => sField.Contains(allowedKey, StringComparison.OrdinalIgnoreCase));
 
                     if (!isJksField) continue;
-                    if (string.IsNullOrEmpty(password) && IsPasswordField(secretFieldName, passwordPath)) continue;
+                    if (IsPasswordField(secretFieldName, passwordPath) &&
+                        PasswordIsInThisSecret(password, secretName, namespaceName)) continue;
 
+                    WarnIfSelectedBySubstringOnly(secretFieldName, allowedKeys, "JKS", secretName, namespaceName);
                     _logger.LogTrace("Key {FieldName} is in list of allowed keys", secretFieldName);
                     var data = secret.Data[secretFieldName];
                     _logger.LogTrace("data length: {Length}", data?.Length);
@@ -1358,7 +1412,8 @@ public class KubeCertificateManagerClient
     /// <param name="passwordPath">
     /// The store's <c>PasswordFieldName</c> (callers pass the field name here). A data field with exactly this name
     /// holds a password, not a keystore, and is never selected even if its name contains an allowed key, unless
-    /// <paramref name="password"/> names a separate password secret (the field name then refers to that secret).
+    /// <paramref name="password"/> names a different password secret (the field name then refers to that secret).
+    /// A <c>StorePasswordPath</c> that names this same secret is treated like no path.
     /// </param>
     /// <param name="allowedKeys">List of allowed file extensions/keys (defaults to p12, pfx, pkcs12).</param>
     /// <returns>Pkcs12Secret object containing the secret data.</returns>
@@ -1397,8 +1452,10 @@ public class KubeCertificateManagerClient
                 var isPkcs12Field = allowedKeys.Any(allowedKey => sField.Contains(allowedKey, StringComparison.OrdinalIgnoreCase));
 
                 if (!isPkcs12Field) continue;
-                if (string.IsNullOrEmpty(password) && IsPasswordField(secretFieldName, passwordPath)) continue;
+                if (IsPasswordField(secretFieldName, passwordPath) &&
+                    PasswordIsInThisSecret(password, secretName, namespaceName)) continue;
 
+                WarnIfSelectedBySubstringOnly(secretFieldName, allowedKeys, "PKCS12", secretName, namespaceName);
                 _logger.LogTrace("Key {FieldName} is in list of allowed keys", secretFieldName);
                 var data = secret.Data[secretFieldName];
                 _logger.LogTrace("data length: {Length}", data?.Length);

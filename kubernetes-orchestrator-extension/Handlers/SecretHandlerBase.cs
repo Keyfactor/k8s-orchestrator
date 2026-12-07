@@ -132,9 +132,11 @@ public abstract class SecretHandlerBase : ISecretHandler
     #region Protected Helpers
 
     /// <summary>
-    /// Resolves the store password, checking a buddy secret first then falling back to the configured password.
+    /// Resolves the store password. In order: the separate password secret named by <c>StorePasswordPath</c>; the
+    /// <c>PasswordFieldName</c> field of the keystore's own secret when <c>PasswordIsK8SSecret</c> is set and there is
+    /// no <c>StorePasswordPath</c>; otherwise the store password supplied by Command.
     /// </summary>
-    /// <param name="secret">The primary secret (unused, kept for signature compatibility).</param>
+    /// <param name="secret">The keystore secret, or null when it does not exist yet.</param>
     /// <returns>The resolved password string.</returns>
     protected string ResolvePassword(V1Secret secret)
     {
@@ -163,6 +165,27 @@ public abstract class SecretHandlerBase : ISecretHandler
                 if (buddySecret.Data.TryGetValue(fieldName, out var passwordBytes) && passwordBytes != null)
                     return Encoding.UTF8.GetString(passwordBytes).TrimEnd('\n', '\r');
             }
+        }
+        else if (Context.PasswordIsK8SSecret)
+        {
+            // The password is kept in the keystore's own secret, in the field named by PasswordFieldName.
+            var fieldName = string.IsNullOrEmpty(Context.PasswordFieldName) ? "password" : Context.PasswordFieldName;
+            if (secret?.Data != null && secret.Data.TryGetValue(fieldName, out var passwordBytes) &&
+                passwordBytes is { Length: > 0 })
+            {
+                Logger.LogDebug("Using the store password from field '{Field}' of the keystore secret",
+                    LogEscaping.Escape(fieldName));
+                return Encoding.UTF8.GetString(passwordBytes).TrimEnd('\n', '\r');
+            }
+
+            // Not an error: a store that worked with the Command-supplied password keeps working. A secret that
+            // does not exist yet (new store) has nothing to read, so that case is not worth a warning.
+            if (secret != null)
+                Logger.LogWarning(
+                    "PasswordIsK8SSecret is set without a StorePasswordPath, but secret '{Namespace}/{Name}' has no " +
+                    "'{Field}' field (PasswordFieldName); using the store password supplied by Command",
+                    LogEscaping.Escape(Context.KubeNamespace), LogEscaping.Escape(Context.KubeSecretName),
+                    LogEscaping.Escape(fieldName));
         }
 
         return Context.StorePassword ?? "";
@@ -211,8 +234,8 @@ public abstract class SecretHandlerBase : ISecretHandler
         _prefetchedSecret = secret;
         // One secret_read record per secret, as a direct read through SecretOperations.GetSecret writes, so the
         // audit trail shows which secrets an inventory read even though they came from a list call.
-        // Same shape as the SecretOperations records, plus Source=LIST.
-        Logger.LogInformation(
+        // Same shape as the SecretOperations records, plus Source=LIST, and written to the same audit logger.
+        KubeClient.AuditLogger.LogInformation(
             "AUDIT secret_read: SecretName={SecretName} Namespace={Namespace} Found={Found} Source={Source} " +
             "JobHistoryId={JobHistoryId} Outcome={Outcome}",
             LogEscaping.EscapeUnquoted(Context.KubeSecretName), LogEscaping.EscapeUnquoted(Context.KubeNamespace),
