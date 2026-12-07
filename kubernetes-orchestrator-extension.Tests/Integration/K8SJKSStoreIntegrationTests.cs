@@ -2366,12 +2366,11 @@ public class K8SJKSStoreIntegrationTests : IntegrationTestBase
     }
 
     [SkipUnless(EnvironmentVariable = "RUN_INTEGRATION_TESTS")]
-    public async Task Inventory_WithBuddyPassword_SecretNotFound_ReturnsSuccessWithEmptyInventory()
+    public async Task Inventory_WithBuddyPassword_SecretNotFound_ReturnsFailureWithoutSubmittingInventory()
     {
-        // Arrange - JKS secret exists but password secret does NOT exist
-        // Note: Current behavior returns Success because StoreNotFoundException is caught
-        // by InventoryBase.ProcessJob for initial store setup scenarios. This means a
-        // missing password secret is treated the same as a missing store secret.
+        // Arrange - JKS secret exists but password secret does NOT exist.
+        // A missing PASSWORD secret is not a missing store: the keystore cannot be opened, so the job must fail and
+        // must not submit an empty inventory (Command would remove every alias of the keystore).
         var secretName = $"test-buddy-missing-{Guid.NewGuid():N}";
         var passwordSecretName = $"test-buddy-missing-pass-{Guid.NewGuid():N}"; // Will not be created
         TrackSecret(secretName);
@@ -2418,11 +2417,12 @@ public class K8SJKSStoreIntegrationTests : IntegrationTestBase
             return true;
         }));
 
-        // Assert - Returns Success with empty inventory (StoreNotFoundException is caught)
-        Assert.True(result.Result == OrchestratorJobStatusJobResult.Success,
-            $"Expected Success but got {result.Result}. FailureMessage: {result.FailureMessage}");
-        Assert.NotNull(capturedInventory);
-        Assert.Empty(capturedInventory);
+        // Assert - Fails naming the missing password secret, and submits nothing
+        Assert.True(result.Result == OrchestratorJobStatusJobResult.Failure,
+            $"Expected Failure but got {result.Result}. FailureMessage: {result.FailureMessage}");
+        Assert.Contains("(StorePasswordPath) was not found", result.FailureMessage);
+        Assert.Contains(passwordSecretName, result.FailureMessage);
+        Assert.Null(capturedInventory);
     }
 
     [SkipUnless(EnvironmentVariable = "RUN_INTEGRATION_TESTS")]
