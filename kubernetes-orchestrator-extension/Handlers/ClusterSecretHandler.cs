@@ -108,7 +108,7 @@ public class ClusterSecretHandler : SecretHandlerBase
                 // job fails without submitting, exactly as when no namespace can be listed at all. The test is on
                 // certificates, not entries: a secret without a certificate still yields an entry, which the
                 // submission drops.
-                if (!entries.Any(e => e.Certificates is { Count: > 0 }))
+                if (!AnyCertificates(entries))
                 {
                     var unreadable = failedSecrets.Count > 0
                         ? $" {failedSecrets.Count} secret(s) could also not be read ({BoundedNameList(failedSecrets)})."
@@ -150,6 +150,8 @@ public class ClusterSecretHandler : SecretHandlerBase
             {
                 Logger.LogWarning("Errors processing {Count} secrets: {Errors}",
                     errors.Count, string.Join("; ", errors));
+                // Every namespace was listed, but the secrets that failed may be the ones holding certificates.
+                ThrowIfUnreadableSecretsLeaveNoCertificates(entries, failedSecrets);
                 // Only the secret locations go to Command; the error details stay in the log.
                 AddInventoryWarning(
                     $"Inventory is incomplete: {failedSecrets.Count} secret(s) could not be read " +

@@ -35,7 +35,9 @@ have specific keys in the Kubernetes secret.
 - Private key: a secret is reported as having a private key when `tls.key` (TLS) or one of `tls.key`, `key`,
   `private-key`, `key.pem`, `private-key.pem` (Opaque) is present.
 - A secret that cannot be read during inventory is left out, and the job completes with a **Warning** naming up to 10
-  such secrets (the error details are in the orchestrator log).
+  such secrets (the error details are in the orchestrator log). If the secrets that could be read hold no
+  certificates, the job **fails and nothing is submitted** instead: an empty inventory would make Keyfactor Command
+  remove every certificate of the store, and the secrets that could not be read may be the ones holding them.
 - If the store's namespace does not exist in the cluster, the job reports `Store not found` and submits an empty
   inventory. If the service account may not list secrets in the namespace (HTTP 403), the job fails.
 

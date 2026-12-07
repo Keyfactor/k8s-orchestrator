@@ -470,8 +470,8 @@ the Keyfactor Command Portal
    | KubeSecretName | KubeSecretName | The name of the K8S secret object. | String |  | 🔲 Unchecked |
    | KubeSecretType | KubeSecretType | DEPRECATED: This property is deprecated and will be removed in a future release. The secret type is now automatically derived from the store type. This defaults to and must be `jks`. | String | jks | 🔲 Unchecked |
    | CertificateDataFieldName | CertificateDataFieldName | The field name to use when looking for certificate data in the K8S secret. | String |  | 🔲 Unchecked |
-   | PasswordFieldName | PasswordFieldName | The field name to use when looking for the JKS keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`. | String | password | 🔲 Unchecked |
-   | PasswordIsK8SSecret | PasswordIsK8SSecret | Indicates whether the password to the JKS keystore is stored in a separate K8S secret. | Bool | false | 🔲 Unchecked |
+   | PasswordFieldName | PasswordFieldName | The field name that holds the JKS keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret. | String | password | 🔲 Unchecked |
+   | PasswordIsK8SSecret | PasswordIsK8SSecret | Indicates whether the password to the JKS keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret. | Bool | false | 🔲 Unchecked |
    | IncludeCertChain | Include Certificate Chain | Will default to `true` if not set. If set to `false` only the leaf cert will be deployed. Note: If the certificate in Keyfactor Command does not have a private key, it will be sent in DER format (leaf certificate only), and the chain cannot be included regardless of this setting. | Bool | true | 🔲 Unchecked |
    | StorePasswordPath | StorePasswordPath | The path to the K8S secret object to use as the password to the JKS keystore. Example: `<namespace>/<secret_name>` | String |  | 🔲 Unchecked |
    | ServerUsername | Server Username | This should be no value or `kubeconfig` | Secret |  | 🔲 Unchecked |
@@ -510,14 +510,14 @@ the Keyfactor Command Portal
 
 
    ###### PasswordFieldName
-   The field name to use when looking for the JKS keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`.
+   The field name that holds the JKS keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret.
 
    ![K8SJKS Custom Field - PasswordFieldName](docsource/images/K8SJKS-custom-field-PasswordFieldName-dialog.svg)
    ![K8SJKS Custom Field - PasswordFieldName](docsource/images/K8SJKS-custom-field-PasswordFieldName-validation-options-dialog.svg)
 
 
    ###### PasswordIsK8SSecret
-   Indicates whether the password to the JKS keystore is stored in a separate K8S secret.
+   Indicates whether the password to the JKS keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret.
 
    ![K8SJKS Custom Field - PasswordIsK8SSecret](docsource/images/K8SJKS-custom-field-PasswordIsK8SSecret-dialog.svg)
    ![K8SJKS Custom Field - PasswordIsK8SSecret](docsource/images/K8SJKS-custom-field-PasswordIsK8SSecret-validation-options-dialog.svg)
@@ -788,8 +788,8 @@ the Keyfactor Command Portal
    | ---- | ------------ | ---- | --------------------- | -------- | ----------- |
    | IncludeCertChain | Include Certificate Chain | Will default to `true` if not set. If set to `false` only the leaf cert will be deployed. Note: If the certificate in Keyfactor Command does not have a private key, it will be sent in DER format (leaf certificate only), and the chain cannot be included regardless of this setting. | Bool | true | 🔲 Unchecked |
    | CertificateDataFieldName | CertificateDataFieldName |  | String | .p12 | ✅ Checked |
-   | PasswordFieldName | Password Field Name | The field name to use when looking for the PKCS12 keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`. | String | password | 🔲 Unchecked |
-   | PasswordIsK8SSecret | Password Is K8S Secret | Indicates whether the password to the PKCS12 keystore is stored in a separate K8S secret object. | Bool | false | 🔲 Unchecked |
+   | PasswordFieldName | Password Field Name | The field name that holds the PKCS12 keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret. | String | password | 🔲 Unchecked |
+   | PasswordIsK8SSecret | Password Is K8S Secret | Indicates whether the password to the PKCS12 keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret. | Bool | false | 🔲 Unchecked |
    | KubeNamespace | Kube Namespace | The K8S namespace to use to manage the K8S secret object. | String | default | 🔲 Unchecked |
    | KubeSecretName | Kube Secret Name | The name of the K8S secret object. | String |  | 🔲 Unchecked |
    | ServerUsername | Server Username | This should be no value or `kubeconfig` | Secret |  | 🔲 Unchecked |
@@ -816,14 +816,14 @@ the Keyfactor Command Portal
 
 
    ###### Password Field Name
-   The field name to use when looking for the PKCS12 keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`.
+   The field name that holds the PKCS12 keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret.
 
    ![K8SPKCS12 Custom Field - PasswordFieldName](docsource/images/K8SPKCS12-custom-field-PasswordFieldName-dialog.svg)
    ![K8SPKCS12 Custom Field - PasswordFieldName](docsource/images/K8SPKCS12-custom-field-PasswordFieldName-validation-options-dialog.svg)
 
 
    ###### Password Is K8S Secret
-   Indicates whether the password to the PKCS12 keystore is stored in a separate K8S secret object.
+   Indicates whether the password to the PKCS12 keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret.
 
    ![K8SPKCS12 Custom Field - PasswordIsK8SSecret](docsource/images/K8SPKCS12-custom-field-PasswordIsK8SSecret-dialog.svg)
    ![K8SPKCS12 Custom Field - PasswordIsK8SSecret](docsource/images/K8SPKCS12-custom-field-PasswordIsK8SSecret-validation-options-dialog.svg)
@@ -1395,8 +1395,14 @@ have specific keys in the Kubernetes secret.
   When more namespaces were skipped than listed, the Warning starts with a message saying so. In both cases the
   service account appears to be namespace-scoped: grant it `list secrets` in every namespace (a ClusterRole), or
   use `K8SNS` stores for the namespaces it can access.
+  A namespace that is denied by design (for example `kube-system`) is skipped on every run. Once the namespaces that
+  can be listed hold no certificates, every inventory therefore fails, and Command keeps listing the certificates of
+  the last successful inventory. To clear them, grant the service account `list secrets` in that namespace, or replace
+  the `K8SCluster` store with `K8SNS` stores for the namespaces it can access.
 - A secret that cannot be read during inventory is left out and the job completes with a **Warning** naming up to 10
-  such secrets (the error details are in the orchestrator log). The same applies to `K8SNS` inventory.
+  such secrets (the error details are in the orchestrator log). If the secrets that could be read hold no
+  certificates, the job **fails and nothing is submitted** instead, because the secrets that could not be read may be
+  the ones holding the store's certificates. The same applies to `K8SNS` inventory.
 
 ### Storepath Patterns
 - `<cluster_name>`
@@ -1514,6 +1520,9 @@ the Kubernetes secret.
 - When `PasswordIsK8SSecret` is `true` and no `StorePasswordPath` is set, the keystore password is read from the
   `PasswordFieldName` field of this secret. If the secret has no such field, the store password supplied by
   Keyfactor Command is used and a warning is logged.
+- When `StorePasswordPath` names a password secret that exists but has no `PasswordFieldName` field, the store
+  password supplied by Keyfactor Command is used and a warning is logged. An empty `PasswordFieldName` means
+  `password` in both cases.
 - **Planned change.** A data field is currently read as a keystore when the part of its name after the last `.`
   contains an allowed key. That is looser than discovery, which requires the name to equal an allowed key or end
   with `.<allowed key>`. A future release will use the discovery rule for inventory and management too. Until then
@@ -1566,8 +1575,8 @@ the certificate alias in the `jks` data store.
    | KubeSecretName | The name of the K8S secret object. |
    | KubeSecretType | DEPRECATED: This property is deprecated and will be removed in a future release. The secret type is now automatically derived from the store type. This defaults to and must be `jks`. |
    | CertificateDataFieldName | The field name to use when looking for certificate data in the K8S secret. |
-   | PasswordFieldName | The field name to use when looking for the JKS keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`. |
-   | PasswordIsK8SSecret | Indicates whether the password to the JKS keystore is stored in a separate K8S secret. |
+   | PasswordFieldName | The field name that holds the JKS keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret. |
+   | PasswordIsK8SSecret | Indicates whether the password to the JKS keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret. |
    | IncludeCertChain | Will default to `true` if not set. If set to `false` only the leaf cert will be deployed. Note: If the certificate in Keyfactor Command does not have a private key, it will be sent in DER format (leaf certificate only), and the chain cannot be included regardless of this setting. |
    | StorePasswordPath | The path to the K8S secret object to use as the password to the JKS keystore. Example: `<namespace>/<secret_name>` |
    | ServerUsername | This should be no value or `kubeconfig` |
@@ -1599,8 +1608,8 @@ the certificate alias in the `jks` data store.
    | Properties.KubeSecretName | The name of the K8S secret object. |
    | Properties.KubeSecretType | DEPRECATED: This property is deprecated and will be removed in a future release. The secret type is now automatically derived from the store type. This defaults to and must be `jks`. |
    | Properties.CertificateDataFieldName | The field name to use when looking for certificate data in the K8S secret. |
-   | Properties.PasswordFieldName | The field name to use when looking for the JKS keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`. |
-   | Properties.PasswordIsK8SSecret | Indicates whether the password to the JKS keystore is stored in a separate K8S secret. |
+   | Properties.PasswordFieldName | The field name that holds the JKS keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret. |
+   | Properties.PasswordIsK8SSecret | Indicates whether the password to the JKS keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret. |
    | Properties.IncludeCertChain | Will default to `true` if not set. If set to `false` only the leaf cert will be deployed. Note: If the certificate in Keyfactor Command does not have a private key, it will be sent in DER format (leaf certificate only), and the chain cannot be included regardless of this setting. |
    | Properties.StorePasswordPath | The path to the K8S secret object to use as the password to the JKS keystore. Example: `<namespace>/<secret_name>` |
    | Properties.ServerUsername | This should be no value or `kubeconfig` |
@@ -1679,7 +1688,9 @@ have specific keys in the Kubernetes secret.
 - Private key: a secret is reported as having a private key when `tls.key` (TLS) or one of `tls.key`, `key`,
   `private-key`, `key.pem`, `private-key.pem` (Opaque) is present.
 - A secret that cannot be read during inventory is left out, and the job completes with a **Warning** naming up to 10
-  such secrets (the error details are in the orchestrator log).
+  such secrets (the error details are in the orchestrator log). If the secrets that could be read hold no
+  certificates, the job **fails and nothing is submitted** instead: an empty inventory would make Keyfactor Command
+  remove every certificate of the store, and the secrets that could not be read may be the ones holding them.
 - If the store's namespace does not exist in the cluster, the job reports `Store not found` and submits an empty
   inventory. If the service account may not list secrets in the namespace (HTTP 403), the job fails.
 
@@ -1816,6 +1827,9 @@ the Kubernetes secret.
 - When `PasswordIsK8SSecret` is `true` and no `StorePasswordPath` is set, the keystore password is read from the
   `PasswordFieldName` field of this secret. If the secret has no such field, the store password supplied by
   Keyfactor Command is used and a warning is logged.
+- When `StorePasswordPath` names a password secret that exists but has no `PasswordFieldName` field, the store
+  password supplied by Keyfactor Command is used and a warning is logged. An empty `PasswordFieldName` means
+  `password` in both cases.
 - **Planned change.** A data field is currently read as a keystore when the part of its name after the last `.`
   contains an allowed key. That is looser than discovery, which requires the name to equal an allowed key or end
   with `.<allowed key>`. A future release will use the discovery rule for inventory and management too. Until then
@@ -1867,8 +1881,8 @@ the certificate alias in the `pkcs12` data store.
    | Orchestrator | Select an approved orchestrator capable of managing `K8SPKCS12` certificates. Specifically, one with the `K8SPKCS12` capability. |
    | IncludeCertChain | Will default to `true` if not set. If set to `false` only the leaf cert will be deployed. Note: If the certificate in Keyfactor Command does not have a private key, it will be sent in DER format (leaf certificate only), and the chain cannot be included regardless of this setting. |
    | CertificateDataFieldName |  |
-   | PasswordFieldName | The field name to use when looking for the PKCS12 keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`. |
-   | PasswordIsK8SSecret | Indicates whether the password to the PKCS12 keystore is stored in a separate K8S secret object. |
+   | PasswordFieldName | The field name that holds the PKCS12 keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret. |
+   | PasswordIsK8SSecret | Indicates whether the password to the PKCS12 keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret. |
    | KubeNamespace | The K8S namespace to use to manage the K8S secret object. |
    | KubeSecretName | The name of the K8S secret object. |
    | ServerUsername | This should be no value or `kubeconfig` |
@@ -1900,8 +1914,8 @@ the certificate alias in the `pkcs12` data store.
    | Orchestrator | Select an approved orchestrator capable of managing `K8SPKCS12` certificates. Specifically, one with the `K8SPKCS12` capability. |
    | Properties.IncludeCertChain | Will default to `true` if not set. If set to `false` only the leaf cert will be deployed. Note: If the certificate in Keyfactor Command does not have a private key, it will be sent in DER format (leaf certificate only), and the chain cannot be included regardless of this setting. |
    | Properties.CertificateDataFieldName |  |
-   | Properties.PasswordFieldName | The field name to use when looking for the PKCS12 keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`. |
-   | Properties.PasswordIsK8SSecret | Indicates whether the password to the PKCS12 keystore is stored in a separate K8S secret object. |
+   | Properties.PasswordFieldName | The field name that holds the PKCS12 keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret. |
+   | Properties.PasswordIsK8SSecret | Indicates whether the password to the PKCS12 keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret. |
    | Properties.KubeNamespace | The K8S namespace to use to manage the K8S secret object. |
    | Properties.KubeSecretName | The name of the K8S secret object. |
    | Properties.ServerUsername | This should be no value or `kubeconfig` |

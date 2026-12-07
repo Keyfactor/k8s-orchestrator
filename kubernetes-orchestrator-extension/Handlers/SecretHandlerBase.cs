@@ -111,6 +111,33 @@ public abstract class SecretHandlerBase : ISecretHandler
         return names.Count > max ? $"{named} and {names.Count - max} more" : named;
     }
 
+    /// <summary>
+    /// True when at least one entry holds a certificate. A secret without a certificate still yields an entry, which
+    /// the submission drops, so an inventory of only such entries is submitted as empty.
+    /// </summary>
+    protected static bool AnyCertificates(IEnumerable<InventoryEntry> entries) =>
+        entries.Any(e => e.Certificates is { Count: > 0 });
+
+    /// <summary>
+    /// Fails a multi-secret (K8SCluster / K8SNS) inventory in which some secrets could not be read and the others hold
+    /// no certificates. Submitting it would be an empty inventory, and Command would remove every certificate of the
+    /// store even though the certificates may be in the secrets that could not be read.
+    /// </summary>
+    /// <exception cref="IncompleteInventoryException">Some secrets failed and no certificates were found.</exception>
+    protected void ThrowIfUnreadableSecretsLeaveNoCertificates(IEnumerable<InventoryEntry> entries,
+        IReadOnlyCollection<string> failedSecrets)
+    {
+        if (failedSecrets.Count == 0 || AnyCertificates(entries)) return;
+
+        var message =
+            $"Inventory was not submitted: {failedSecrets.Count} secret(s) could not be read " +
+            $"({BoundedNameList(failedSecrets)}) and no certificates were found in the other secrets. Submitting an " +
+            "empty inventory would remove every certificate of this store from Command, so Command's inventory is " +
+            "left unchanged. See the orchestrator log for why each secret could not be read";
+        Logger.LogError("{Message}", message);
+        throw new IncompleteInventoryException(message);
+    }
+
     /// <inheritdoc />
     public abstract bool HasPrivateKey();
 
@@ -159,12 +186,18 @@ public abstract class SecretHandlerBase : ISecretHandler
                     $"The store password secret '{LogEscaping.Escape(passwordNamespace)}/{LogEscaping.Escape(passwordSecretName)}' (StorePasswordPath) was not " +
                     "found; the keystore cannot be opened. Create the secret or correct StorePasswordPath.");
             }
-            if (buddySecret?.Data != null)
-            {
-                var fieldName = Context.PasswordFieldName ?? "password";
-                if (buddySecret.Data.TryGetValue(fieldName, out var passwordBytes) && passwordBytes != null)
-                    return Encoding.UTF8.GetString(passwordBytes).TrimEnd('\n', '\r');
-            }
+            var fieldName = string.IsNullOrEmpty(Context.PasswordFieldName) ? "password" : Context.PasswordFieldName;
+            if (buddySecret?.Data != null &&
+                buddySecret.Data.TryGetValue(fieldName, out var passwordBytes) && passwordBytes != null)
+                return Encoding.UTF8.GetString(passwordBytes).TrimEnd('\n', '\r');
+
+            // The fallback is kept so a store that works today keeps working, but it must not go unnoticed: the
+            // keystore is opened (or a new one is written) with a password other than the configured one.
+            Logger.LogWarning(
+                "The store password secret '{Namespace}/{Name}' (StorePasswordPath) has no '{Field}' field " +
+                "(PasswordFieldName); using the store password supplied by Command",
+                LogEscaping.Escape(passwordNamespace), LogEscaping.Escape(passwordSecretName),
+                LogEscaping.Escape(fieldName));
         }
         else if (Context.PasswordIsK8SSecret)
         {

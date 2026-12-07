@@ -26,8 +26,14 @@ have specific keys in the Kubernetes secret.
   When more namespaces were skipped than listed, the Warning starts with a message saying so. In both cases the
   service account appears to be namespace-scoped: grant it `list secrets` in every namespace (a ClusterRole), or
   use `K8SNS` stores for the namespaces it can access.
+  A namespace that is denied by design (for example `kube-system`) is skipped on every run. Once the namespaces that
+  can be listed hold no certificates, every inventory therefore fails, and Command keeps listing the certificates of
+  the last successful inventory. To clear them, grant the service account `list secrets` in that namespace, or replace
+  the `K8SCluster` store with `K8SNS` stores for the namespaces it can access.
 - A secret that cannot be read during inventory is left out and the job completes with a **Warning** naming up to 10
-  such secrets (the error details are in the orchestrator log). The same applies to `K8SNS` inventory.
+  such secrets (the error details are in the orchestrator log). If the secrets that could be read hold no
+  certificates, the job **fails and nothing is submitted** instead, because the secrets that could not be read may be
+  the ones holding the store's certificates. The same applies to `K8SNS` inventory.
 
 ### Storepath Patterns
 - `<cluster_name>`

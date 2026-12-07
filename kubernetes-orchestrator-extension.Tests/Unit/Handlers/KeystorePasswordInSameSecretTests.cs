@@ -10,6 +10,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using k8s.Models;
 using Keyfactor.Extensions.Orchestrator.K8S.Handlers;
 using Keyfactor.Orchestrators.K8S.Tests.Helpers;
 using Microsoft.Extensions.Logging;
@@ -85,6 +86,33 @@ public class KeystorePasswordInSameSecretTests
     }
 
     private static byte[] Text(string value) => Encoding.UTF8.GetBytes(value);
+
+    private sealed class CapturingLogger : ILogger
+    {
+        private readonly List<(LogLevel Level, string Message)> _entries = new();
+
+        public IDisposable BeginScope<TState>(TState state) where TState : notnull => null!;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            lock (_entries) _entries.Add((logLevel, formatter(state, exception)));
+        }
+
+        public List<string> Warnings => _entries.Where(e => e.Level == LogLevel.Warning).Select(e => e.Message).ToList();
+    }
+
+    /// <summary>JKS inventory of the keystore secret, with other secrets (e.g. a password secret) in the fake cluster.</summary>
+    private static List<InventoryEntry> InventoryJks(Dictionary<string, byte[]> data, ISecretOperationContext context,
+        ILogger logger, params V1Secret[] otherSecrets)
+    {
+        var secrets = new List<V1Secret> { MockedKubeClientFactory.Secret(Ns, Name, "Opaque", data) };
+        secrets.AddRange(otherSecrets);
+        var kube = MockedKubeClientFactory.Create(secrets);
+        return new JksSecretHandler(kube.Client, logger, context).GetInventoryEntries(1);
+    }
 
     [Theory]
     [InlineData("password")]
@@ -168,5 +196,50 @@ public class KeystorePasswordInSameSecretTests
         };
 
         Assert.ThrowsAny<Exception>(() => InventoryJks(data, Context(true, "password")));
+    }
+
+    [Fact]
+    public void Jks_PasswordIsK8SSecret_FieldMissing_WarnsOncePerRead_NotOncePerKeystoreField()
+    {
+        var data = new Dictionary<string, byte[]>
+        {
+            ["keystore.jks"] = Jks(CommandPw),
+            ["truststore.jks"] = Jks(CommandPw)
+        };
+        var log = new CapturingLogger();
+
+        Assert.Equal(2, InventoryJks(data, Context(true, "password"), log).Count);
+
+        var warning = Assert.Single(log.Warnings);
+        Assert.Contains("PasswordIsK8SSecret is set without a StorePasswordPath", warning);
+    }
+
+    [Fact]
+    public void Jks_StorePasswordPathSecretLacksTheField_WarnsAndFallsBackToTheCommandPassword()
+    {
+        var data = new Dictionary<string, byte[]> { ["keystore.jks"] = Jks(CommandPw) };
+        var passwordSecret = MockedKubeClientFactory.Secret(Ns, "pw", "Opaque",
+            new Dictionary<string, byte[]> { ["other"] = Text(InSecretPw) });
+        var log = new CapturingLogger();
+
+        Assert.Single(InventoryJks(data, Context(true, "password", $"{Ns}/pw"), log, passwordSecret));
+
+        var warning = Assert.Single(log.Warnings);
+        Assert.Contains($"'{Ns}/pw' (StorePasswordPath) has no 'password' field", warning);
+        Assert.DoesNotContain(InSecretPw, warning);
+        Assert.DoesNotContain(CommandPw, warning);
+    }
+
+    [Fact]
+    public void Jks_StorePasswordPath_EmptyPasswordFieldName_ReadsThePasswordField()
+    {
+        // An empty PasswordFieldName means the default 'password', as on the same-secret path.
+        var data = new Dictionary<string, byte[]> { ["keystore.jks"] = Jks(InSecretPw) };
+        var passwordSecret = MockedKubeClientFactory.Secret(Ns, "pw", "Opaque",
+            new Dictionary<string, byte[]> { ["password"] = Text(InSecretPw) });
+        var log = new CapturingLogger();
+
+        Assert.Single(InventoryJks(data, Context(false, "", $"{Ns}/pw"), log, passwordSecret));
+        Assert.Empty(log.Warnings);
     }
 }

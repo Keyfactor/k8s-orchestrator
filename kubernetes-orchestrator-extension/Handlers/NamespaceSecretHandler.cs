@@ -99,6 +99,8 @@ public class NamespaceSecretHandler : SecretHandlerBase
             {
                 Logger.LogWarning("Errors processing {Count} secrets: {Errors}",
                     errors.Count, string.Join("; ", errors));
+                // The secrets that failed may be the ones holding certificates: do not submit an empty inventory.
+                ThrowIfUnreadableSecretsLeaveNoCertificates(entries, failedSecrets);
                 // Only the secret locations go to Command; the error details stay in the log.
                 AddInventoryWarning(
                     $"Inventory is incomplete: {failedSecrets.Count} secret(s) could not be read " +

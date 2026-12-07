@@ -49,6 +49,9 @@ the Kubernetes secret.
 - When `PasswordIsK8SSecret` is `true` and no `StorePasswordPath` is set, the keystore password is read from the
   `PasswordFieldName` field of this secret. If the secret has no such field, the store password supplied by
   Keyfactor Command is used and a warning is logged.
+- When `StorePasswordPath` names a password secret that exists but has no `PasswordFieldName` field, the store
+  password supplied by Keyfactor Command is used and a warning is logged. An empty `PasswordFieldName` means
+  `password` in both cases.
 - **Planned change.** A data field is currently read as a keystore when the part of its name after the last `.`
   contains an allowed key. That is looser than discovery, which requires the name to equal an allowed key or end
   with `.<allowed key>`. A future release will use the discovery rule for inventory and management too. Until then

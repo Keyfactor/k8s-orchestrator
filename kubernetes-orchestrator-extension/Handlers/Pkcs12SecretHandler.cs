@@ -86,9 +86,11 @@ public class Pkcs12SecretHandler : SecretHandlerBase
             var serializer = new Pkcs12CertificateStoreSerializer(null);
             var result = new Dictionary<string, KeystoreAliasEntry>();
 
+            // Once per read, not per keystore field: it may read the password secret and log a warning.
+            var password = k8sData.Inventory.Count > 0 ? ResolvePassword(k8sData.Secret) : null;
+
             foreach (var (keyName, keyBytes) in k8sData.Inventory)
             {
-                var password = ResolvePassword(k8sData.Secret);
                 var store = serializer.DeserializeRemoteCertificateStore(keyBytes, keyName, password);
 
                 foreach (var alias in store.Aliases)
