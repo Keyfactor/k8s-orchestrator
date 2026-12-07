@@ -99,3 +99,40 @@ The Kubernetes Orchestrator Extension supports certificate discovery jobs.  This
    ![discover_server_password.png](./docs/screenshots/discovery/discover_server_password.png)
 5. Click the "Save" button and wait for the Orchestrator to run the job. This may take some time depending on the number of certificates in the store and the Orchestrator's check-in schedule.
 
+## Troubleshooting
+
+### Job inputs log line
+
+At the start of every job (Inventory, Management, Discovery, Reenrollment) the extension logs one `Information` line describing everything Keyfactor Command sent, so a failed job can be diagnosed from the orchestrator log alone:
+
+```
+Job inputs received from Command: JobId=... JobHistoryId=... Capability='CertStores.K8SNS.Management' ... OperationType=Add Overwrite=False ... Alias='tls/my-secret' Thumbprint=NULL ContentsFormat='0' Contents={base64Len=7512, bytes=5633, looksLike=PKCS12} PrivateKeyPassword=PRESENT ...
+```
+
+- `Contents` gives the payload size and a structural guess (`PKCS12`, `DER_X509`, `PEM` for a certificate PEM, `PEM_NON_CERT` for other PEM such as a bare key). Certificate contents are never logged.
+- Secret fields (`ServerUsername`, `ServerPassword`, `StorePassword`, `PrivateKeyPassword`) are only logged as `NULL`, `EMPTY` or `PRESENT`; their values and lengths are never logged. Store and job properties are printed in clear only if they're known non-secret fields; any other property (including reenrollment `subjectText`/`SANs`, which can contain personal data) is presence-only, and reenrollment SANs are reduced to a count per SAN type.
+- Values printed in clear are single-quoted, with `\`, `'`, control, bidi and zero-width characters escaped (as `\uXXXX`); property keys also escape spaces, `=`, `,`, `{` and `}`.
+- A certificate deployed **with** its private key normally arrives as `looksLike=PKCS12` with `PrivateKeyPassword=PRESENT`. A deployment **without** a private key arrives as `looksLike=DER_X509` with `PrivateKeyPassword=NULL` (or `EMPTY`); either is expected for a key-less deployment.
+
+### Audit log records
+
+Secret access is logged at `Information` level as single-line `AUDIT` records. Every record carries the Keyfactor Command `JobHistoryId` of the job that made the call, so records from jobs that run at the same time can be told apart and correlated with Command:
+
+- `AUDIT store_access: JobType=... Capability=... StorePath=... Namespace=... SecretName=... JobHistoryId=... Outcome=...` at the start and end of every Inventory, Management and Discovery job. `Outcome` is `STARTED`, then `COMPLETED`, `WARNING` or `FAILED`, matching the result reported to Command. A job that fails while it is being initialized (for example an unusable kubeconfig), before any secret is accessed, writes only the `FAILED` record.
+- `AUDIT secret_read: SecretName=... Namespace=... Found=... JobHistoryId=... Outcome=...`, `AUDIT secret_write: Operation=CREATE|UPDATE SecretName=... Namespace=... JobHistoryId=... Outcome=...` and `AUDIT secret_delete: SecretName=... Namespace=... JobHistoryId=... Outcome=...` for each secret read, written or deleted, for every store type (including the `K8SJKS`/`K8SPKCS12` keystore secret and a buddy password secret).
+- `AUDIT secret_list: Namespace=... Count=... JobHistoryId=... Outcome=...` for each list call on a namespace's secrets (`K8SCluster`/`K8SNS` inventory and discovery). A list returns the data of every secret in the namespace, so it is recorded like a read.
+- `K8SCluster`/`K8SNS` inventory also writes one `AUDIT secret_read: ... Source=LIST ...` record for each secret it inventories from a list response.
+- `AUDIT discovery_scope: JobHistoryId=... Namespaces=... Ignored=...` once a discovery job has resolved which namespaces to search, before any secret is listed (a job that fails before that, e.g. on invalid settings, has only its `store_access` records), because the `store_access` record of a discovery job carries the default namespace rather than the namespaces searched.
+
+Records are written after the Kubernetes API call returns. `Outcome` is `SUCCESS`, `NOT_FOUND` (a read of a secret that does not exist), or `FAILED:<HTTP status>` / `FAILED:<error type>` for a call that failed, so a denied or failed attempt is recorded and never looks like a completed change. A call that is retried after a connection error leaves one record per attempt. Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.
+
+### "Certificate data is a PKCS12/PFX file but could not be decrypted" (or "could not be loaded")
+
+The job received a PKCS12/PFX payload that could not be opened. The message says which password state was received (`not supplied (NULL)`, `empty`, or present):
+
+- **could not be decrypted**: the MAC check or key decryption failed, so the password Keyfactor Command supplied is missing, empty or wrong, or the file is corrupted. If the message says the password *passed the file's integrity (MAC) check*, the file uses a separate privacy password for the key, or it is corrupted.
+- **could not be loaded**: the file is a PFX but failed to load for another reason. If the message says the password *was verified by the file's integrity (MAC) check*, the password is correct and the file is malformed or uses an algorithm the extension cannot process. Otherwise the password may still be wrong.
+
+The job failure message shown in Keyfactor Command includes only the exception type. The underlying library error is in the orchestrator log, on the `Certificate data is PKCS12 but ...` line for the same job.
+
+Check the `Job inputs` line for the same job (`looksLike=PKCS12` with `PrivateKeyPassword=NULL`/`EMPTY`), then check in Keyfactor Command how the job was created and whether Command holds the certificate's private key.
