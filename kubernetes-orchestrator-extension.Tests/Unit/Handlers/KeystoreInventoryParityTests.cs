@@ -323,4 +323,37 @@ public class KeystoreInventoryParityTests
         Assert.DoesNotContain("trustca", store.Aliases.Cast<string>());
         Assert.Contains("mykey", store.Aliases.Cast<string>());
     }
+
+    [Fact]
+    public void P12_Add_IntoExistingEmptySecret_CreatesKeystore()
+    {
+        // An existing secret with no data (e.g. created with kubectl) may be overwritten: Add starts a new keystore.
+        var kube = MockedKubeClientFactory.Create(new[] { MockedKubeClientFactory.Secret(Ns, "ks", "Opaque", null) });
+        V1Secret captured = null;
+        kube.Core.Setup(c => c.ReplaceNamespacedSecretWithHttpMessagesAsync(
+                It.IsAny<V1Secret>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<bool?>(),
+                It.IsAny<IReadOnlyDictionary<string, IReadOnlyList<string>>>(), It.IsAny<System.Threading.CancellationToken>()))
+            .Returns((V1Secret body, string _, string _, string _, string _, string _, bool? _,
+                IReadOnlyDictionary<string, IReadOnlyList<string>> _, System.Threading.CancellationToken _) =>
+            {
+                captured = body;
+                return System.Threading.Tasks.Task.FromResult(
+                    new k8s.Autorest.HttpOperationResponse<V1Secret> { Body = body });
+            });
+        var handler = new Pkcs12SecretHandler(kube.Client, new Mock<ILogger>().Object, Context("ks"));
+        var certObj = new Keyfactor.Extensions.Orchestrator.K8S.Jobs.K8SJobCertificate
+        {
+            Pkcs12 = CachedCertificateProvider.GetOrCreatePkcs12(KeyType.Rsa2048, "certpw", "a1"),
+            Password = "certpw"
+        };
+
+        handler.HandleAdd(certObj, $"{P12Field}/a1", false);
+
+        Assert.NotNull(captured);
+        var store = new Pkcs12StoreBuilder().Build();
+        using var ms = new MemoryStream(captured.Data[P12Field]);
+        store.Load(ms, Pw.ToCharArray());
+        Assert.Contains("a1", store.Aliases.Cast<string>());
+    }
 }

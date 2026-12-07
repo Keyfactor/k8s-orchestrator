@@ -13,6 +13,7 @@ using k8s.Models;
 using Keyfactor.Extensions.Orchestrator.K8S.Clients;
 using Keyfactor.Extensions.Orchestrator.K8S.Jobs;
 using Keyfactor.Extensions.Orchestrator.K8S.Services;
+using Keyfactor.Extensions.Orchestrator.K8S.Utilities;
 using Keyfactor.Logging;
 using Keyfactor.Orchestrators.Extensions;
 using Microsoft.Extensions.Logging;
@@ -89,6 +90,27 @@ public abstract class SecretHandlerBase : ISecretHandler
     /// <inheritdoc />
     public abstract List<InventoryEntry> GetInventoryEntries(long jobId);
 
+    private readonly List<string> _inventoryWarnings = new();
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> InventoryWarnings => _inventoryWarnings;
+
+    /// <summary>Clears the warnings of a previous <see cref="GetInventoryEntries"/> call.</summary>
+    protected void ResetInventoryWarnings() => _inventoryWarnings.Clear();
+
+    /// <summary>Records why the current inventory is incomplete; the job then reports a Warning.</summary>
+    protected void AddInventoryWarning(string warning) => _inventoryWarnings.Add(warning);
+
+    /// <summary>
+    /// "a, b, c and N more": at most <paramref name="max"/> names, so a job result stays readable when many
+    /// namespaces or secrets are affected. The full list is in the log.
+    /// </summary>
+    protected static string BoundedNameList(IReadOnlyCollection<string> names, int max = 10)
+    {
+        var named = string.Join(", ", names.Take(max));
+        return names.Count > max ? $"{named} and {names.Count - max} more" : named;
+    }
+
     /// <inheritdoc />
     public abstract bool HasPrivateKey();
 
@@ -122,7 +144,19 @@ public abstract class SecretHandlerBase : ISecretHandler
             var passwordNamespace = pathParts.Length > 1 ? pathParts[0] : Context.KubeNamespace;
             var passwordSecretName = pathParts.Length > 1 ? pathParts[^1] : pathParts[0];
 
-            var buddySecret = KubeClient.ReadBuddyPass(passwordSecretName, passwordNamespace);
+            V1Secret buddySecret;
+            try
+            {
+                buddySecret = KubeClient.ReadBuddyPass(passwordSecretName, passwordNamespace);
+            }
+            catch (StoreNotFoundException)
+            {
+                // A missing PASSWORD secret is not a missing store: rethrown as StoreNotFoundException, inventory would
+                // submit an empty inventory as Success and Command would remove every alias of the keystore.
+                throw new InvalidK8SSecretException(
+                    $"The store password secret '{LogEscaping.Escape(passwordNamespace)}/{LogEscaping.Escape(passwordSecretName)}' (StorePasswordPath) was not " +
+                    "found; the keystore cannot be opened. Create the secret or correct StorePasswordPath.");
+            }
             if (buddySecret?.Data != null)
             {
                 var fieldName = Context.PasswordFieldName ?? "password";
@@ -172,7 +206,20 @@ public abstract class SecretHandlerBase : ISecretHandler
     /// of reading it again. Used only by the cluster / namespace inventory fan-out; do not use for management paths,
     /// which must read the live secret.
     /// </summary>
-    internal void UseSecret(V1Secret secret) => _prefetchedSecret = secret;
+    internal void UseSecret(V1Secret secret)
+    {
+        _prefetchedSecret = secret;
+        // One secret_read record per secret, as a direct read through SecretOperations.GetSecret writes, so the
+        // audit trail shows which secrets an inventory read even though they came from a list call.
+        // Same shape as the SecretOperations records, plus Source=LIST.
+        Logger.LogInformation(
+            "AUDIT secret_read: SecretName={SecretName} Namespace={Namespace} Found={Found} Source={Source} " +
+            "JobHistoryId={JobHistoryId} Outcome={Outcome}",
+            LogEscaping.EscapeUnquoted(Context.KubeSecretName), LogEscaping.EscapeUnquoted(Context.KubeNamespace),
+            secret != null, "LIST",
+            KubeClient.AuditJobHistoryId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "NONE",
+            secret != null ? "SUCCESS" : "NOT_FOUND");
+    }
 
     /// <summary>
     /// Gets the secret from Kubernetes.

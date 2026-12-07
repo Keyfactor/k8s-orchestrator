@@ -106,7 +106,7 @@ public abstract class K8SJobBase : JobBase
     /// <see cref="LogEscaping.EscapeUnquoted(string)"/>: an ordinary value is unchanged, but one containing
     /// spaces, '=', control, bidi or zero-width characters cannot forge fields in the record.
     /// </summary>
-    /// <param name="outcome">STARTED, COMPLETED or FAILED.</param>
+    /// <param name="outcome">STARTED, COMPLETED, WARNING or FAILED (see <see cref="AuditOutcome"/>).</param>
     /// <param name="jobHistoryId">Command job history ID, for correlation.</param>
     protected void LogStoreAccessAudit(string outcome, long jobHistoryId)
     {
@@ -121,6 +121,18 @@ public abstract class K8SJobBase : JobBase
             jobHistoryId,
             outcome);
     }
+
+    /// <summary>
+    /// Maps a job result to the outcome written in the <c>AUDIT store_access</c> record, so the record matches
+    /// the result reported to Command.
+    /// </summary>
+    protected static string AuditOutcome(JobResult result) => result?.Result switch
+    {
+        OrchestratorJobStatusJobResult.Success => "COMPLETED",
+        OrchestratorJobStatusJobResult.Warning => "WARNING",
+        OrchestratorJobStatusJobResult.Failure => "FAILED",
+        _ => "UNKNOWN"
+    };
 
     /// <summary>
     /// Creates a success job result.

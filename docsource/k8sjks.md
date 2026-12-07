@@ -43,6 +43,13 @@ key matches when it equals an allowed key or ends with `.<allowed key>`, case-in
 In order for certificates of type `Opaque` to be inventoried as `K8SJKS` store types, they must have specific keys in
 the Kubernetes secret.
 - Valid Keys: `*.jks`
+- A data field whose name contains an allowed key (for example `jks-password` or `PfxPassword`) is still not read
+  as a keystore when it is the field named by `PasswordFieldName` and the password is kept in this secret (no
+  `StorePasswordPath`).
+- When `StorePasswordPath` is set and that password secret does not exist, inventory and management jobs fail with
+  a message naming the password secret. Nothing is submitted, so Command keeps the store's existing inventory.
+- A Management Add into an existing secret that has no data creates a new keystore in it. Inventory of such a secret
+  fails with `secret is empty`.
 
 ### Storepath Patterns
 - `<namespace_name>/<secret_name>`

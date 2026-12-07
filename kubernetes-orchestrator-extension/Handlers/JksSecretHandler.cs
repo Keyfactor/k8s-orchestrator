@@ -79,7 +79,7 @@ public class JksSecretHandler : SecretHandlerBase
             var k8sData = KubeClient.GetJksSecret(
                 Context.KubeSecretName,
                 Context.KubeNamespace,
-                "", "",
+                Context.PasswordSecretPath ?? "", Context.PasswordFieldName ?? "",
                 keys.ToList());
 
             var serializer = new JksCertificateStoreSerializer(null);
@@ -205,6 +205,17 @@ public class JksSecretHandler : SecretHandlerBase
             catch (StoreNotFoundException)
             {
                 Logger.LogDebug("Secret not found, will create new JKS store");
+                k8sData = new KubeCertificateManagerClient.JksSecret
+                {
+                    Secret = null,
+                    Inventory = new Dictionary<string, byte[]>()
+                };
+            }
+            catch (InvalidK8SSecretException)
+            {
+                // The secret exists but has no data (e.g. created with 'kubectl create secret generic'). An empty secret
+                // may be overwritten (see IsSecretEmpty), so start a new keystore in it; the upsert replaces it.
+                Logger.LogDebug("Secret exists but is empty, will create new JKS store in it");
                 k8sData = new KubeCertificateManagerClient.JksSecret
                 {
                     Secret = null,

@@ -1384,6 +1384,16 @@ have specific keys in the Kubernetes secret.
   key) contributes no inventory entry and is logged at Debug level only.
 - Private key: a secret is reported as having a private key when `tls.key` (TLS) or one of `tls.key`, `key`,
   `private-key`, `key.pem`, `private-key.pem` (Opaque) is present.
+- Namespaces the service account may not list secrets in: a namespace where listing secrets is denied (HTTP 403) is
+  skipped and the other namespaces are inventoried. The job then completes with a **Warning** that names up to 10 of
+  the skipped namespaces; every skipped namespace is logged as `AUDIT secret_list ... Outcome=FAILED:403`.
+  Certificates in a skipped namespace are not part of that inventory, so Keyfactor Command no longer lists them for
+  this store. If no namespace can be listed at all, the job fails and nothing is submitted.
+  When the namespaces that could be listed hold no certificates, or most namespaces were skipped, the Warning starts
+  with a message saying so: the service account appears to be namespace-scoped. Grant it `list secrets` in every
+  namespace (a ClusterRole), or use `K8SNS` stores for the namespaces it can access.
+- A secret that cannot be read during inventory is left out and the job completes with a **Warning** naming up to 10
+  such secrets (the error details are in the orchestrator log). The same applies to `K8SNS` inventory.
 
 ### Storepath Patterns
 - `<cluster_name>`
@@ -1495,6 +1505,13 @@ module "cluster_store" {
 In order for certificates of type `Opaque` to be inventoried as `K8SJKS` store types, they must have specific keys in
 the Kubernetes secret.
 - Valid Keys: `*.jks`
+- A data field whose name contains an allowed key (for example `jks-password` or `PfxPassword`) is still not read
+  as a keystore when it is the field named by `PasswordFieldName` and the password is kept in this secret (no
+  `StorePasswordPath`).
+- When `StorePasswordPath` is set and that password secret does not exist, inventory and management jobs fail with
+  a message naming the password secret. Nothing is submitted, so Command keeps the store's existing inventory.
+- A Management Add into an existing secret that has no data creates a new keystore in it. Inventory of such a secret
+  fails with `secret is empty`.
 
 ### Storepath Patterns
 - `<namespace_name>/<secret_name>`
@@ -1649,6 +1666,10 @@ have specific keys in the Kubernetes secret.
   key) contributes no inventory entry and is logged at Debug level only.
 - Private key: a secret is reported as having a private key when `tls.key` (TLS) or one of `tls.key`, `key`,
   `private-key`, `key.pem`, `private-key.pem` (Opaque) is present.
+- A secret that cannot be read during inventory is left out, and the job completes with a **Warning** naming up to 10
+  such secrets (the error details are in the orchestrator log).
+- If the store's namespace does not exist in the cluster, the job reports `Store not found` and submits an empty
+  inventory. If the service account may not list secrets in the namespace (HTTP 403), the job fails.
 
 ### Storepath Patterns
 
@@ -1777,6 +1798,13 @@ module "ns_store" {
 In order for certificates of type `Opaque` to be inventoried as `K8SPKCS12` store types, they must have specific keys in
 the Kubernetes secret.
 - Valid Keys: `*.pfx`, `*.pkcs12`, `*.p12`
+- A data field whose name contains an allowed key (for example `jks-password` or `PfxPassword`) is still not read
+  as a keystore when it is the field named by `PasswordFieldName` and the password is kept in this secret (no
+  `StorePasswordPath`).
+- When `StorePasswordPath` is set and that password secret does not exist, inventory and management jobs fail with
+  a message naming the password secret. Nothing is submitted, so Command keeps the store's existing inventory.
+- A Management Add into an existing secret that has no data creates a new keystore in it. Inventory of such a secret
+  fails with `secret is empty`.
 
 ### Storepath Patterns
 
@@ -2293,6 +2321,18 @@ Job inputs received from Command: JobId=... JobHistoryId=... Capability='CertSto
 - Secret fields (`ServerUsername`, `ServerPassword`, `StorePassword`, `PrivateKeyPassword`) are only logged as `NULL`, `EMPTY` or `PRESENT`; their values and lengths are never logged. Store and job properties are printed in clear only if they're known non-secret fields; any other property (including reenrollment `subjectText`/`SANs`, which can contain personal data) is presence-only, and reenrollment SANs are reduced to a count per SAN type.
 - Values printed in clear are single-quoted, with `\`, `'`, control, bidi and zero-width characters escaped (as `\uXXXX`); property keys also escape spaces, `=`, `,`, `{` and `}`.
 - A certificate deployed **with** its private key normally arrives as `looksLike=PKCS12` with `PrivateKeyPassword=PRESENT`. A deployment **without** a private key arrives as `looksLike=DER_X509` with `PrivateKeyPassword=NULL` (or `EMPTY`); either is expected for a key-less deployment.
+
+### Audit log records
+
+Secret access is logged at `Information` level as single-line `AUDIT` records. Every record carries the Keyfactor Command `JobHistoryId` of the job that made the call, so records from jobs that run at the same time can be told apart and correlated with Command:
+
+- `AUDIT store_access: JobType=... Capability=... StorePath=... Namespace=... SecretName=... JobHistoryId=... Outcome=...` at the start and end of every Inventory, Management and Discovery job. `Outcome` is `STARTED`, then `COMPLETED`, `WARNING` or `FAILED`, matching the result reported to Command. A job that fails while it is being initialized (for example an unusable kubeconfig), before any secret is accessed, writes only the `FAILED` record.
+- `AUDIT secret_read: SecretName=... Namespace=... Found=... JobHistoryId=... Outcome=...`, `AUDIT secret_write: Operation=CREATE|UPDATE SecretName=... Namespace=... JobHistoryId=... Outcome=...` and `AUDIT secret_delete: SecretName=... Namespace=... JobHistoryId=... Outcome=...` for each secret read, written or deleted, for every store type (including the `K8SJKS`/`K8SPKCS12` keystore secret and a buddy password secret).
+- `AUDIT secret_list: Namespace=... Count=... JobHistoryId=... Outcome=...` for each list call on a namespace's secrets (`K8SCluster`/`K8SNS` inventory and discovery). A list returns the data of every secret in the namespace, so it is recorded like a read.
+- `K8SCluster`/`K8SNS` inventory also writes one `AUDIT secret_read: ... Source=LIST ...` record for each secret it inventories from a list response.
+- `AUDIT discovery_scope: JobHistoryId=... Namespaces=... Ignored=...` once a discovery job has resolved which namespaces to search, before any secret is listed (a job that fails before that, e.g. on invalid settings, has only its `store_access` records), because the `store_access` record of a discovery job carries the default namespace rather than the namespaces searched.
+
+Records are written after the Kubernetes API call returns. `Outcome` is `SUCCESS`, `NOT_FOUND` (a read of a secret that does not exist), or `FAILED:<HTTP status>` / `FAILED:<error type>` for a call that failed, so a denied or failed attempt is recorded and never looks like a completed change. A call that is retried after a connection error leaves one record per attempt. Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.
 
 ### "Certificate data is a PKCS12/PFX file but could not be decrypted" (or "could not be loaded")
 

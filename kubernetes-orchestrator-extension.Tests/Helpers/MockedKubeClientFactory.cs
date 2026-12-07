@@ -114,9 +114,10 @@ public static class MockedKubeClientFactory
     /// </param>
     public static MockedKubeClient Create(
         IEnumerable<V1Secret> secrets, IEnumerable<string> namespaces = null, bool allowSecretReads = true,
-        IEnumerable<string> forbiddenSecretListNamespaces = null, System.Action<string> onSecretsListed = null)
+        IEnumerable<string> forbiddenSecretListNamespaces = null, System.Action<string> onSecretsListed = null,
+        IEnumerable<string> forbiddenSecretReads = null)
         => Attach(new KubeCertificateManagerClient(BuildKubeconfig()), secrets, namespaces, allowSecretReads,
-            forbiddenSecretListNamespaces, onSecretsListed);
+            forbiddenSecretListNamespaces, onSecretsListed, forbiddenSecretReads);
 
     /// <summary>
     /// Same as <see cref="Create"/> but rewires an EXISTING client instance in place (its Kubernetes API and secret
@@ -126,10 +127,11 @@ public static class MockedKubeClientFactory
     public static MockedKubeClient Attach(
         KubeCertificateManagerClient client, IEnumerable<V1Secret> secrets, IEnumerable<string> namespaces = null,
         bool allowSecretReads = true, IEnumerable<string> forbiddenSecretListNamespaces = null,
-        System.Action<string> onSecretsListed = null)
+        System.Action<string> onSecretsListed = null, IEnumerable<string> forbiddenSecretReads = null)
     {
         var all = secrets.ToList();
         var forbidden = new HashSet<string>(forbiddenSecretListNamespaces ?? Enumerable.Empty<string>());
+        var forbiddenReads = new HashSet<string>(forbiddenSecretReads ?? Enumerable.Empty<string>());
         var nsNames = (namespaces ?? Enumerable.Empty<string>())
             .Concat(all.Select(s => s.Metadata.NamespaceProperty))
             .Distinct()
@@ -183,6 +185,12 @@ public static class MockedKubeClientFactory
                 if (!allowSecretReads)
                     throw new System.InvalidOperationException(
                         $"Unexpected ReadNamespacedSecret({name}, {ns}): this test forbids per-secret reads.");
+
+                if (forbiddenReads.Contains($"{ns}/{name}"))
+                    throw new HttpOperationException($"secrets \"{name}\" is forbidden")
+                    {
+                        Response = new HttpResponseMessageWrapper(new HttpResponseMessage(HttpStatusCode.Forbidden), "")
+                    };
 
                 var found = all.FirstOrDefault(s => s.Metadata.Name == name && s.Metadata.NamespaceProperty == ns);
                 if (found == null)
