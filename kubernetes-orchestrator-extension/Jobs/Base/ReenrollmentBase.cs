@@ -6,6 +6,7 @@
 // and limitations under the License.
 
 using System;
+using Keyfactor.Extensions.Orchestrator.K8S.Utilities;
 using Keyfactor.Logging;
 using Keyfactor.Orchestrators.Common.Enums;
 using Keyfactor.Orchestrators.Extensions;
@@ -46,6 +47,7 @@ public abstract class ReenrollmentBase : K8SJobBase, IReenrollmentJobExtension
         {
             Logger.LogDebug("Processing reenrollment job {JobId} for capability {Capability}",
                 config.JobId, config.Capability);
+            Logger.LogInformation("Job inputs received from Command: {JobInputs}", JobInputSummary.Describe(config));
 
             // Reenrollment is not implemented for most Kubernetes store types
             // Subclasses can override PerformReenrollment to provide implementation

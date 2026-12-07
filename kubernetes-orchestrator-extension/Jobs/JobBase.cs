@@ -95,6 +95,7 @@ public abstract class JobBase
     {
         Logger ??= LogHandler.GetClassLogger(GetType());
         Logger.MethodEntry(MsLogLevel.Debug);
+        Logger.LogInformation("Job inputs received from Command: {JobInputs}", JobInputSummary.Describe(config));
 
         try
         {
@@ -106,6 +107,7 @@ public abstract class JobBase
                 config.CertificateStoreDetails?.StorePath,
                 config.CertificateStoreDetails?.StorePassword,
                 JsonConvert.DeserializeObject<Dictionary<string, object>>(config.CertificateStoreDetails.Properties));
+            SetAuditJobHistoryId(config.JobHistoryId);
         }
         catch (Exception ex)
         {
@@ -121,6 +123,7 @@ public abstract class JobBase
     {
         Logger ??= LogHandler.GetClassLogger(GetType());
         Logger.MethodEntry(MsLogLevel.Debug);
+        Logger.LogInformation("Job inputs received from Command: {JobInputs}", JobInputSummary.Describe(config));
 
         try
         {
@@ -134,6 +137,7 @@ public abstract class JobBase
                 null,
                 null,
                 config.JobProperties);
+            SetAuditJobHistoryId(config.JobHistoryId);
         }
         catch (Exception ex)
         {
@@ -149,6 +153,7 @@ public abstract class JobBase
     {
         Logger ??= LogHandler.GetClassLogger(GetType());
         Logger.MethodEntry(MsLogLevel.Debug);
+        Logger.LogInformation("Job inputs received from Command: {JobInputs}", JobInputSummary.Describe(config));
 
         try
         {
@@ -160,12 +165,21 @@ public abstract class JobBase
                 config.CertificateStoreDetails?.StorePath,
                 null,
                 JsonConvert.DeserializeObject<Dictionary<string, object>>(config.CertificateStoreDetails.Properties));
+            SetAuditJobHistoryId(config.JobHistoryId);
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "CRITICAL ERROR in InitializeStore(Management): {Message}", ex.Message);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Tags every secret AUDIT record written through this job's client with the Command JobHistoryId.
+    /// </summary>
+    private void SetAuditJobHistoryId(long jobHistoryId)
+    {
+        if (KubeClient != null) KubeClient.AuditJobHistoryId = jobHistoryId;
     }
 
     /// <summary>
