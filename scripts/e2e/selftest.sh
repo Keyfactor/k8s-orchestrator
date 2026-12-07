@@ -140,10 +140,10 @@ sched_out=$(
   echo "NOT REACHED"
 ) 2>&1
 rc=$?
-if [ "$rc" -eq 1 ] && ! printf '%s' "$sched_out" | grep -q 'NOT REACHED' \
+if [ "$rc" -eq 1 ] && ! printf '%s' "$sched_out" | grep 'NOT REACHED' >/dev/null \
    && [ "$(printf '%s\n' "$sched_out" | grep -c '^FAIL ')" -eq 3 ] \
-   && printf '%s' "$sched_out" | grep -q 'No private key could be found' \
-   && printf '%s' "$sched_out" | grep -q 'ABORTING phase'; then
+   && printf '%s' "$sched_out" | grep 'No private key could be found' >/dev/null \
+   && printf '%s' "$sched_out" | grep 'ABORTING phase' >/dev/null; then
   ok "rejected requests: FAIL with Command's reason, phase aborted after 3 in a row (exit 1)"
 else
   fail "scheduling guard (exit $rc)"; printf '%s\n' "$sched_out" | tail -8
@@ -179,13 +179,13 @@ ref_out=$(
 ) 2>&1
 ref_rc=$?
 if [ "$ref_rc" -eq 1 ] \
-   && printf '%s' "$ref_out" | grep -q 'AFTER-REFUSAL streak=2 fails=2 result=Refused layer=command-scheduling' \
-   && printf '%s' "$ref_out" | grep -q 'REFUSED-AT-SCHEDULING-OK' \
-   && printf '%s' "$ref_out" | grep -q 'REFUSED-BY-EXTENSION-OK layer=extension-job' \
-   && printf '%s' "$ref_out" | grep -q 'OTHER-FAILURE-NOT-A-REFUSAL' \
-   && printf '%s' "$ref_out" | grep -q 'SUCCESS-NOT-A-REFUSAL layer=none' \
-   && printf '%s' "$ref_out" | grep -q 'ABORTING phase' \
-   && ! printf '%s' "$ref_out" | grep -q 'NOT REACHED' \
+   && printf '%s' "$ref_out" | grep 'AFTER-REFUSAL streak=2 fails=2 result=Refused layer=command-scheduling' >/dev/null \
+   && printf '%s' "$ref_out" | grep 'REFUSED-AT-SCHEDULING-OK' >/dev/null \
+   && printf '%s' "$ref_out" | grep 'REFUSED-BY-EXTENSION-OK layer=extension-job' >/dev/null \
+   && printf '%s' "$ref_out" | grep 'OTHER-FAILURE-NOT-A-REFUSAL' >/dev/null \
+   && printf '%s' "$ref_out" | grep 'SUCCESS-NOT-A-REFUSAL layer=none' >/dev/null \
+   && printf '%s' "$ref_out" | grep 'ABORTING phase' >/dev/null \
+   && ! printf '%s' "$ref_out" | grep 'NOT REACHED' >/dev/null \
    && [ "$(printf '%s\n' "$ref_out" | grep -c '^FAIL ')" -eq 3 ]; then
   ok "expect-rejection mode: Command's 4xx and the extension's failure both count as a refusal, a success or another failure does not, and an expected refusal stays out of the abort streak"
 else
@@ -201,7 +201,7 @@ h500=$(
   sched_refused "r5" "Add e" 2>/dev/null
   echo "RESULT=$(job_result r5) fails=$N_FAIL"
 ) 2>&1
-if printf '%s' "$h500" | grep -q 'RESULT=Rejected fails=1' && printf '%s\n' "$h500" | grep -q '^FAIL '; then
+if printf '%s' "$h500" | grep 'RESULT=Rejected fails=1' >/dev/null && printf '%s\n' "$h500" | grep '^FAIL ' >/dev/null; then
   ok "expect-rejection mode: an HTTP 5xx is not a refusal (it is a FAIL)"
 else
   fail "expect-rejection mode must not take an HTTP 5xx for a refusal"; printf '%s\n' "$h500" | tail -5
@@ -238,6 +238,47 @@ fi
 n_un=$(unsched true)
 if [ "$n_un" = 0 ]; then ok "E2E_NO_UNSCHEDULE=true keeps Command's retries (0 Unschedule calls)"
 else fail "E2E_NO_UNSCHEDULE=true must not unschedule (calls: $n_un)"; fi
+
+# ---- discovery history entries without ClientMachine ---------------------------------
+# Command 26.x returns ClientMachine null for discovery jobs (first 26.2.1 run: every discovery case
+# timed out). Two K8SNS jobs of this run differ only by schedule time; a third with the same time
+# belongs to another orchestrator, and a K8SJKS job shares d1's time. Each must get its own entry.
+jq -n '[{JobHistoryId:7,JobId:"77777777-0000-0000-0000-000000000000",ClientMachine:null,StorePath:null,AgentMachine:"other-uo",Schedule:{ExactlyOnce:{Time:"2026-01-01T10:00:00Z"}},JobType:"K8SNSDiscovery",Status:"Completed",Result:"Failure",Message:"other uo"},
+        {JobHistoryId:8,JobId:"88888888-0000-0000-0000-000000000000",ClientMachine:null,StorePath:null,AgentMachine:"selftest-uo",Schedule:{ExactlyOnce:{Time:"2026-01-01T10:00:00Z"}},JobType:"K8SNSDiscovery",Status:"Completed",Result:"Success",Message:"d1"},
+        {JobHistoryId:9,JobId:"99999999-0000-0000-0000-000000000000",ClientMachine:null,StorePath:null,AgentMachine:"selftest-uo",Schedule:{ExactlyOnce:{Time:"2026-01-01T10:00:01Z"}},JobType:"K8SNSDiscovery",Status:"Completed",Result:"Success",Message:"d2"},
+        {JobHistoryId:10,JobId:"aaaaaaaa-0000-0000-0000-000000000000",ClientMachine:null,StorePath:null,AgentMachine:"selftest-uo",Schedule:{ExactlyOnce:{Time:"2026-01-01T10:00:00Z"}},JobType:"K8SJKSDiscovery",Status:"Completed",Result:"Success",Message:"j1"}]' > "$MOCK_HIST"
+disc_out=$(
+  PHASE=selftest
+  . "$HERE/lib.sh"
+  e2e_init --prefix "$P" --workdir "$T/w7$$$RANDOM" > /dev/null
+  export MOCK_CURL=history E2E_UO_AGENT=selftest-uo E2E_JOB_TIMEOUT=2 E2E_JOB_POLL=1
+  BATCH_BASE=0
+  job_register d1 "$P-ns-a" "" '^K8SNSDiscovery$' "" 2026-01-01T10:00:00Z
+  job_register d2 "$P-ns-b" "" '^K8SNSDiscovery$' "" 2026-01-01T10:00:01Z
+  job_register j1 "$P-jks-a" "" '^K8SJKSDiscovery$' "" 2026-01-01T10:00:00Z
+  job_register nosched "$P-ns-c" "" '^K8SNSDiscovery$'
+  batch_wait
+  echo "DISC $(job_message d1)/$(job_message d2)/$(job_message j1)/$(job_result nosched)"
+) 2>&1
+if printf '%s\n' "$disc_out" | grep -x 'DISC d1/d2/j1/Timeout' >/dev/null; then
+  ok "discovery jobs without ClientMachine are matched by agent, job type and schedule time"
+else
+  fail "discovery history entries without ClientMachine must match by agent + type + schedule time"; printf '%s\n' "$disc_out" | tail -5
+fi
+
+# ---- pipefail + an early-exiting grep ----------------------------------------------------
+# cleanup refused to delete stores the run owned: `printf ids | grep -qx id` exits on the match, the
+# writer gets EPIPE (SIGPIPE ignored under a harness) and pipefail turns the match into a failure.
+own_ids=$(i=0; while [ $i -lt 3000 ]; do printf 'id-%05d\n' $i; i=$((i + 1)); done)
+own_bad=0
+for _ in 1 2 3 4 5; do
+  ( trap '' PIPE; set -o pipefail; printf '%s\n' "$own_ids" | grep -x 'id-00000' >/dev/null ) 2>/dev/null || own_bad=$((own_bad + 1))
+done
+if [ "$own_bad" = 0 ] && ! grep -nE '\|\s*!?\s*grep\s+(-[A-Za-z]*[qmL]|--quiet|--max-count)' "$HERE"/*.sh | grep -v 'selftest.sh' >/dev/null; then
+  ok "membership tests survive pipefail with SIGPIPE ignored, and no script pipes into an early-exiting grep"
+else
+  fail "a piped early-exit grep under pipefail reports a match as a failure (bad=$own_bad)"
+fi
 
 # ---- uo-log-loki.sh paging ----------------------------------------------------------
 # Loki returns at most 5000 entries per query. Page 1 is full and ends with two entries that

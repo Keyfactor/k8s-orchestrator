@@ -74,7 +74,7 @@ if ! dry && [ -s "$RESULTS" ]; then
   awk -F'\t' '{printf "%-8s %-8s %-7s %s\n", $2, $3, ($4 == "" ? "" : "#" $4), $1}' "$RESULTS" | sort -V -k1,1 2>/dev/null || cat "$RESULTS"
   say ""
   say "totals: $(cut -f3 "$RESULTS" | sort | uniq -c | awk '{printf "%s=%s ", $2, $1}')"
-  if cut -f3 "$RESULTS" | grep -qx XPASS; then
+  if cut -f3 "$RESULTS" | grep -x XPASS >/dev/null; then
     say "NOTE: XPASS above means a known-issue case now passes; remove its known-issue tag"
   fi
 fi

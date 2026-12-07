@@ -85,7 +85,7 @@ batch_begin
 rb_disc() {
   local label=$1 type=$2 cm=$3 dirs=$4 ign=$5
   if disc_submit "$type" "$cm" "$dirs" "$ign" "" "" "$KC"; then
-    sched_ok; job_register "d.$label" "$cm" "" 'Discovery$'
+    sched_ok; job_register "d.$label" "$cm" "" "^${type}Discovery\$" "" "$DISC_SCHED"
   else
     sched_fail "d.$label" "discovery job for $label ($type, scoped service account)"
   fi
@@ -128,7 +128,7 @@ if want D19; then
     verdict D19 1 "negative control: scoped SA with <ign> not ignored fails Forbidden" "job Failure mentioning Forbidden" ""
   else
     res=$(job_result d.D19); msg=$(job_message d.D19)
-    ok=0; [ "$res" = Failure ] && printf '%s' "$msg" | grep -Eqi 'forbidden|403' && ok=1
+    ok=0; [ "$res" = Failure ] && printf '%s' "$msg" | grep -Ei 'forbidden|403' >/dev/null && ok=1
     verdict D19 "$ok" "negative control: scoped SA with <ign> not ignored fails Forbidden" "job Failure mentioning Forbidden/403" \
       "job result='$res' status='$(job_status d.D19)' message='$(printf '%s' "$msg" | cut -c1-200)'"
   fi

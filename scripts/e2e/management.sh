@@ -128,7 +128,7 @@ ks_load() {
   [ -n "$KS_FIELD" ] && ks_fetch "$1" "$2" "$KS_FIELD" "$KS_FILE"
   return 0
 }
-ks_has() { ks_aliases "$KS_FILE" "$1" | grep -qx "$2"; }   # TYPE alias:entrytype
+ks_has() { ks_aliases "$KS_FILE" "$1" | grep -x "$2" >/dev/null; }   # TYPE alias:entrytype
 
 # inv_pk STOREID ALIAS : private key flag Command holds for an alias (yes|no|""); ALIAS '*' = first entry
 inv_pk() {

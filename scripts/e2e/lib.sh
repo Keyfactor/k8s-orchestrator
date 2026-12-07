@@ -12,6 +12,9 @@
 #   - JSON is handled with jq only.
 
 set -u -o pipefail
+# NB: never end a pipeline in `grep -q`. grep -q exits at the first match; the writer then gets
+# EPIPE (SIGPIPE is ignored when the suite runs under a harness), and pipefail turns that MATCH
+# into a failure. Use `grep ... >/dev/null`, which reads all of its input.
 
 E2E_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export E2E_DIR
@@ -67,7 +70,7 @@ e2e_init() {
     esac
   done
   # A prefix guards every delete this suite issues, so it must be specific.
-  if ! printf '%s' "$PREFIX" | grep -Eq '^e2e[a-z0-9-]{3,40}$' || [ "${PREFIX%-}" != "$PREFIX" ]; then
+  if ! printf '%s' "$PREFIX" | grep -E '^e2e[a-z0-9-]{3,40}$' >/dev/null ||[ "${PREFIX%-}" != "$PREFIX" ]; then
     die "invalid --prefix '$PREFIX': must match ^e2e[a-z0-9-]{3,40}\$ and not end with '-' (it is used in namespace names and as the only delete scope)"
   fi
   NS_A=$PREFIX-a NS_B=$PREFIX-b NS_C=$PREFIX-c NS_IGN=$PREFIX-ign NS_EMPTY=$PREFIX-empty
@@ -370,7 +373,7 @@ sched_refused() {
 refused_ok() {
   case $(job_result "$1") in
     Refused) return 0 ;;
-    Failure) job_message "$1" | grep -Eqi "$2" ;;
+    Failure) job_message "$1" | grep -Ei "$2" >/dev/null ;;
     *) return 1 ;;
   esac
 }
@@ -419,12 +422,14 @@ batch_begin() {
   rm -f "$WORK/jobs/pending"
 }
 
-# job_register LABEL CM PATH_SUFFIX TYPE_REGEX [BASE] : remember a job to wait for
+# job_register LABEL CM PATH_SUFFIX TYPE_REGEX [BASE] [SCHEDULE_TIME] : remember a job to wait for.
+# SCHEDULE_TIME is the ExactlyOnce time the job was scheduled with (discovery jobs, see disc_submit);
+# it identifies the job when Command's history entry carries no ClientMachine.
 job_register() {
-  local base=${5:-$BATCH_BASE}
+  local base=${5:-$BATCH_BASE} sched=${6:-}
   dry && return 0
   # '|' separated (a tab would collapse an empty path-suffix field when read back)
-  printf '%s|%s|%s|%s|%s\n' "$1" "$base" "$2" "$3" "$4" >> "$WORK/jobs/pending"
+  printf '%s|%s|%s|%s|%s|%s\n' "$1" "$base" "$2" "$3" "$4" "$sched" >> "$WORK/jobs/pending"
   rm -f "$WORK/jobs/$1.json"
 }
 
@@ -432,18 +437,25 @@ job_register() {
 # 5 minutes, and every retry is a NEW history entry with a higher JobHistoryId but the SAME
 # JobId. Each job the suite has already waited for is therefore remembered by JobId, and its
 # later retries are never taken for the result of a newer job on the same store.
+# Command 26.x returns ClientMachine (and StorePath) null in the history entry of a DISCOVERY job,
+# so such an entry is matched instead by this UO's agent name, the job type and the ExactlyOnce
+# schedule time the suite sent (SCHED, unique per discovery job of a run; see disc_submit).
 # Returns 0 found, 1 timeout, 2 when the job history could not be read for ~1 minute in a row.
-_wait_one() { # BASE CM PSUF TRE OUT
-  local base=$1 cm=$2 psuf=$3 tre=$4 out=$5 deadline entry seen hist hfail=0
+_wait_one() { # BASE CM PSUF TRE OUT [SCHED]
+  local base=$1 cm=$2 psuf=$3 tre=$4 out=$5 sched=${6:-} deadline entry seen hist hfail=0
   deadline=$(( $(date +%s) + E2E_JOB_TIMEOUT ))
   while :; do
     seen=$(cat "$WORK/state/jobids.seen" 2>/dev/null || true)
     if hist=$(hist_recent); then hfail=0; else hfail=$((hfail + 1)); hist=""; fi
     [ "$hfail" -ge 12 ] && return 2
-    entry=$(printf '%s' "$hist" | jq -c --argjson b "$base" --arg cm "$cm" --arg ps "$psuf" --arg tre "$tre" --arg seen "$seen" '
+    entry=$(printf '%s' "$hist" | jq -c --argjson b "$base" --arg cm "$cm" --arg ps "$psuf" --arg tre "$tre" --arg seen "$seen" \
+                                       --arg sched "$sched" --arg agent "${E2E_UO_AGENT:-}" '
       ($seen | split("\n")) as $S
       | [ .[]? | select(.JobHistoryId > $b
-                      and .ClientMachine == $cm
+                      and (.ClientMachine == $cm
+                           or (.ClientMachine == null and $sched != "" and $agent != ""
+                               and .AgentMachine == $agent
+                               and ((.Schedule.ExactlyOnce.Time // "") | sub("\\.[0-9]+Z$"; "Z")) == $sched))
                       and (.JobType | test($tre))
                       and ($ps == "" or ((.StorePath // "") | endswith($ps)))
                       and ((.Status // "") | test("^Completed"))
@@ -480,11 +492,11 @@ job_unschedule() {
 # batch_wait : wait for every registered job; results in $WORK/jobs/LABEL.json
 # (a job that failed and will be retried by Command is unscheduled, see job_unschedule)
 batch_wait() {
-  local label base cm psuf tre rc
+  local label base cm psuf tre sched rc
   dry && return 0
   [ -f "$WORK/jobs/pending" ] || return 0
-  while IFS='|' read -r -u 3 label base cm psuf tre; do
-    _wait_one "$base" "$cm" "$psuf" "$tre" "$WORK/jobs/$label.json"; rc=$?
+  while IFS='|' read -r -u 3 label base cm psuf tre sched; do
+    _wait_one "$base" "$cm" "$psuf" "$tre" "$WORK/jobs/$label.json" "$sched"; rc=$?
     case $rc in
       0) [ "$(job_status "$label")" = CompletedWillRetry ] && job_unschedule "$(jq -r '.JobId // empty' "$WORK/jobs/$label.json" 2>/dev/null)" ;;
       2) jq -n '{Result:"Error",Status:"Error",Message:"the Command job history could not be read (API errors for about a minute); not waiting any longer"}' > "$WORK/jobs/$label.json" ;;
@@ -554,7 +566,7 @@ delete_stores() {
   own=$(own_store_ids) || return 1
   keep=""
   for id in "$@"; do
-    if printf '%s\n' "$own" | grep -qx "$id"; then keep="$keep $id"; else warn "refusing to delete store $id: not owned by prefix $PREFIX"; fi
+    if printf '%s\n' "$own" | grep -x "$id" >/dev/null; then keep="$keep $id"; else warn "refusing to delete store $id: not owned by prefix $PREFIX"; fi
   done
   [ -n "$keep" ] || return 0
   body=$(mktemp "$TMPD/del.XXXXXX") || return 1
@@ -897,14 +909,21 @@ cid() { state_get "cid.$1"; }
 #   job uses the UO's in-cluster identity (blank server password); with it the
 #   given kubeconfig is sent as the server password (scoped-SA cases).
 #   Leftover stores of the same client machine are removed first (idempotent).
+#   Sets DISC_SCHED to the schedule time sent; pass it to job_register. The time is
+#   unique per discovery job of the run (Command's history entry of a discovery job has
+#   no ClientMachine, so this time is what tells two jobs of one type apart).
+DISC_SCHED=""
 disc_submit() {
   local type=$1 cm=$2 dirs=$3 ign=${4:-} ext=${5:-} pat=${6:-} kcf=${7:-} body now
+  DISC_SCHED=""
   purge_cm "$cm" || return 1
   if dry; then
     dsay "PUT /CertificateStores/DiscoveryJob type=$type cm=$cm dirs='$dirs' ignored='$ign' extensions='$ext' patterns='$pat'${kcf:+ (scoped service-account kubeconfig as credential)}"
     return 0
   fi
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  while [ "$now" = "${DISC_LAST_SCHED:-}" ]; do sleep 1; now=$(date -u +%Y-%m-%dT%H:%M:%SZ); done
+  DISC_LAST_SCHED=$now
   body=$(mktemp "$TMPD/disc.XXXXXX")
   jq -n --arg cm "$cm" --argjson t "$(st_id "$type")" --arg agent "$(state_get agent.id)" --arg now "$now" \
         --arg dirs "$dirs" --arg ign "$ign" --arg ext "$ext" --arg pat "$pat" --arg kcf "$kcf" \
@@ -918,6 +937,7 @@ disc_submit() {
     + (if $kcf == "" then {} else {ServerPassword:{SecretValue:$kc}} end)' > "$body"
   api PUT /CertificateStores/DiscoveryJob "$body" >/dev/null || { rm -f "$body"; return 1; }
   rm -f "$body"
+  DISC_SCHED=$now
 }
 
 # ns_live : every namespace name in the cluster, sorted

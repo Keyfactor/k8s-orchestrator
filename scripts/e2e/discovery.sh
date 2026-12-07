@@ -77,7 +77,7 @@ while IFS='|' read -r -u 3 id type cm dirs ign ext pat desc; do
   want "$id" || continue
   disc_submit "$type" "$cm" "$dirs" "$ign" "$ext" "$pat" || { sched_fail "d.$id" "discovery job for $id ($type)"; continue; }
   sched_ok
-  job_register "d.$id" "$cm" "" 'Discovery$'
+  job_register "d.$id" "$cm" "" "^${type}Discovery\$" "" "$DISC_SCHED"
   SUBMITTED="$SUBMITTED $id"
 done 3<<EOF
 $(cases)
@@ -120,7 +120,7 @@ while IFS='|' read -r -u 3 id type cm dirs ign ext pat desc; do
       set_eq "$id" "$desc" "$(expected "$id")" "$actual" ;;
     K8SCert)
       # every issued CSR in the cluster is a candidate; only ours matters
-      if printf '%s\n' "$paths" | grep -qx "$CSR_NAME"; then
+      if printf '%s\n' "$paths" | grep -x "$CSR_NAME" >/dev/null; then
         verdict "$id" 1 "$desc" "$CSR_NAME found" "$CSR_NAME found ($(printf '%s\n' "$paths" | grep -c .) CSR(s) discovered)"
       else
         verdict "$id" 0 "$desc" "$CSR_NAME found" "not among $(printf '%s\n' "$paths" | grep -c .) discovered CSR(s)"
