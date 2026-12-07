@@ -12,6 +12,7 @@ using System.Text;
 using k8s;
 using k8s.Models;
 using Keyfactor.Extensions.Orchestrator.K8S.Enums;
+using Keyfactor.Extensions.Orchestrator.K8S.Utilities;
 using Keyfactor.Logging;
 using Microsoft.Extensions.Logging;
 
@@ -25,6 +26,11 @@ public class SecretOperations
 {
     private readonly ILogger _logger;
     private readonly IKubernetes _client;
+
+    /// <summary>
+    /// Command JobHistoryId of the job using this instance, written into every AUDIT record (<c>NONE</c> if unset).
+    /// </summary>
+    public long? JobHistoryId { get; set; }
 
     /// <summary>
     /// Initializes a new instance of SecretOperations.
@@ -254,16 +260,20 @@ public class SecretOperations
         try
         {
             var result = _client.CoreV1.ReadNamespacedSecret(secretName, namespaceName);
-            _logger.LogInformation("AUDIT secret_read: SecretName={SecretName} Namespace={Namespace} Found={Found}",
-                secretName, namespaceName, result != null);
+            AuditRead(secretName, namespaceName, result != null, "SUCCESS");
             return result;
         }
-        catch (k8s.Autorest.HttpOperationException ex) when (ex.Response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        catch (k8s.Autorest.HttpOperationException ex) when (ex.Response?.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
             _logger.LogDebug("Secret {SecretName} not found in namespace {Namespace}", secretName, namespaceName);
-            _logger.LogInformation("AUDIT secret_read: SecretName={SecretName} Namespace={Namespace} Found={Found}",
-                secretName, namespaceName, false);
+            AuditRead(secretName, namespaceName, false, "NOT_FOUND");
             return null;
+        }
+        catch (Exception ex)
+        {
+            // A denied or failed read is recorded too, so the trail shows the attempt (e.g. a 403 on a buddy password secret).
+            AuditRead(secretName, namespaceName, false, FailureOutcome(ex));
+            throw;
         }
     }
 
@@ -277,10 +287,18 @@ public class SecretOperations
     {
         _logger.LogDebug("Creating secret {SecretName} in namespace {Namespace}",
             secret.Metadata?.Name, namespaceName);
-        _logger.LogInformation("AUDIT secret_write: Operation=CREATE SecretName={SecretName} Namespace={Namespace}",
-            secret.Metadata?.Name, namespaceName);
 
-        return _client.CoreV1.CreateNamespacedSecret(secret, namespaceName);
+        try
+        {
+            var result = _client.CoreV1.CreateNamespacedSecret(secret, namespaceName);
+            AuditWrite("CREATE", secret.Metadata?.Name, namespaceName, "SUCCESS");
+            return result;
+        }
+        catch (Exception ex)
+        {
+            AuditWrite("CREATE", secret.Metadata?.Name, namespaceName, FailureOutcome(ex));
+            throw;
+        }
     }
 
     /// <summary>
@@ -293,10 +311,18 @@ public class SecretOperations
     {
         _logger.LogDebug("Updating secret {SecretName} in namespace {Namespace}",
             secret.Metadata?.Name, namespaceName);
-        _logger.LogInformation("AUDIT secret_write: Operation=UPDATE SecretName={SecretName} Namespace={Namespace}",
-            secret.Metadata?.Name, namespaceName);
 
-        return _client.CoreV1.ReplaceNamespacedSecret(secret, secret.Metadata.Name, namespaceName);
+        try
+        {
+            var result = _client.CoreV1.ReplaceNamespacedSecret(secret, secret.Metadata.Name, namespaceName);
+            AuditWrite("UPDATE", secret.Metadata?.Name, namespaceName, "SUCCESS");
+            return result;
+        }
+        catch (Exception ex)
+        {
+            AuditWrite("UPDATE", secret.Metadata?.Name, namespaceName, FailureOutcome(ex));
+            throw;
+        }
     }
 
     /// <summary>
@@ -308,10 +334,18 @@ public class SecretOperations
     public V1Status DeleteSecret(string secretName, string namespaceName)
     {
         _logger.LogDebug("Deleting secret {SecretName} from namespace {Namespace}", secretName, namespaceName);
-        _logger.LogInformation("AUDIT secret_delete: SecretName={SecretName} Namespace={Namespace}",
-            secretName, namespaceName);
 
-        return _client.CoreV1.DeleteNamespacedSecret(secretName, namespaceName);
+        try
+        {
+            var result = _client.CoreV1.DeleteNamespacedSecret(secretName, namespaceName);
+            AuditDelete(secretName, namespaceName, "SUCCESS");
+            return result;
+        }
+        catch (Exception ex)
+        {
+            AuditDelete(secretName, namespaceName, FailureOutcome(ex));
+            throw;
+        }
     }
 
     /// <summary>
@@ -323,8 +357,63 @@ public class SecretOperations
     {
         _logger.LogTrace("Listing secrets in namespace {Namespace}", namespaceName);
 
-        return _client.CoreV1.ListNamespacedSecret(namespaceName);
+        // A list call returns the data of every secret in the namespace, so it is audited like a read.
+        // Each API attempt is recorded, so a call retried by the caller leaves one record per attempt.
+        try
+        {
+            var result = _client.CoreV1.ListNamespacedSecret(namespaceName);
+            AuditList(namespaceName, result?.Items?.Count ?? 0, "SUCCESS");
+            return result;
+        }
+        catch (Exception ex)
+        {
+            AuditList(namespaceName, 0, FailureOutcome(ex));
+            throw;
+        }
     }
+
+    #region Audit records
+
+    // Every record is written after the API call returns or fails, with its Outcome, and carries the Command
+    // JobHistoryId of the job that made the call. Values from Command or the cluster are escaped (LogEscaping).
+
+    private string AuditJobId => JobHistoryId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "NONE";
+
+    /// <summary>
+    /// Outcome of a failed call: <c>FAILED:&lt;HTTP status&gt;</c> for a Kubernetes API error, otherwise
+    /// <c>FAILED:&lt;exception type&gt;</c>. Never includes the exception message.
+    /// </summary>
+    internal static string FailureOutcome(Exception ex) =>
+        ex is k8s.Autorest.HttpOperationException { Response: not null } http
+            ? "FAILED:" + (int)http.Response.StatusCode
+            : "FAILED:" + ex.GetType().Name;
+
+    private void AuditRead(string secretName, string namespaceName, bool found, string outcome) =>
+        _logger.LogInformation(
+            "AUDIT secret_read: SecretName={SecretName} Namespace={Namespace} Found={Found} " +
+            "JobHistoryId={JobHistoryId} Outcome={Outcome}",
+            LogEscaping.EscapeUnquoted(secretName), LogEscaping.EscapeUnquoted(namespaceName), found, AuditJobId,
+            outcome);
+
+    private void AuditWrite(string operation, string secretName, string namespaceName, string outcome) =>
+        _logger.LogInformation(
+            "AUDIT secret_write: Operation={Operation} SecretName={SecretName} Namespace={Namespace} " +
+            "JobHistoryId={JobHistoryId} Outcome={Outcome}",
+            operation, LogEscaping.EscapeUnquoted(secretName), LogEscaping.EscapeUnquoted(namespaceName), AuditJobId,
+            outcome);
+
+    private void AuditDelete(string secretName, string namespaceName, string outcome) =>
+        _logger.LogInformation(
+            "AUDIT secret_delete: SecretName={SecretName} Namespace={Namespace} JobHistoryId={JobHistoryId} " +
+            "Outcome={Outcome}",
+            LogEscaping.EscapeUnquoted(secretName), LogEscaping.EscapeUnquoted(namespaceName), AuditJobId, outcome);
+
+    private void AuditList(string namespaceName, int count, string outcome) =>
+        _logger.LogInformation(
+            "AUDIT secret_list: Namespace={Namespace} Count={Count} JobHistoryId={JobHistoryId} Outcome={Outcome}",
+            LogEscaping.EscapeUnquoted(namespaceName), count, AuditJobId, outcome);
+
+    #endregion
 
     /// <summary>
     /// Creates or updates a secret (upsert operation).
