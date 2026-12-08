@@ -75,6 +75,9 @@ default that is secret or lab-specific. A missing variable stops the run with a 
 | `E2E_RBAC_API_SERVER` | optional | API server URL **as seen from the UO pod** (default `https://kubernetes.default.svc:443`) |
 | `E2E_JOB_TIMEOUT` / `E2E_JOB_POLL` | optional | seconds to wait per job (300) / poll interval (5) |
 | `E2E_MAX_REJECTS` | optional | abort a phase after this many scheduling requests in a row that Command rejects (default 3) |
+| `E2E_TRUST_BUNDLE` | optional | `auto` (default): on Command 26 or later, `management.sh` puts the run's test root into a trust bundle named `<prefix>-test-pki` (cleanup removes it); `always`: do that on older versions too |
+| `E2E_IGNORED_DIRS_MAX` | optional | the longest "Directories to ignore" value Command passes to the orchestrator unchanged (500, measured on Command 26.2.2). D17/D19 are skipped when the cluster's ignore list is longer (see "Known limits") |
+| `E2E_CHAIN_CHECK` | optional | `on` (default): before the management cases, check that Command builds the test chain (leaf, intermediate, root) and stop the phase when it does not; `off`: skip the trust bundle and the check |
 | `E2E_STRICT_XPASS` | optional | `true`: a known-issue case that unexpectedly passes fails the run |
 | `E2E_ENV_FILE` | optional | a shell file sourced first; keep it out of git |
 
@@ -162,6 +165,20 @@ Exit codes: `0` ok, `1` at least one unexpected FAIL (or cleanup could not verif
   result `Refused`, not a FAIL, and not counted towards `E2E_MAX_REJECTS`) or by the extension (the job Fails with its
   message). The case passes at either layer, provided the existing data is unchanged; it fails when the request is
   accepted and succeeded. The report says which layer refused (`refused-by=`).
+- **The chain needs a trusted root (Command 26+).** Command 26.2.2 includes the chain in an Add (and in a certificate
+  download with `IncludeChain`) only when it can reach a trusted root: one in a trust bundle, or one found through AIA
+  URLs. Having the root and intermediate in Command's database is not enough. Without a trusted root the Add
+  carries the leaf only ("Chain could not be built"), and every chain case fails. The test PKI has no AIA, so
+  `management.sh` reads the Command version (`GET /Status/ApplicationInfo`, falling back to `GET /License`). On 26
+  or later it adds the test root to a run-owned trust bundle. It then downloads leaf3 with its chain, which exports
+  no private key, and stops the phase unless the chain has 3 certificates. `cleanup.sh` deletes the bundle before the
+  certificates and verifies that it is gone.
+- **"Directories to ignore" is cut at 500 characters by Command.** D17 and D19 ignore every namespace except a few.
+  On a cluster with many namespaces (for example, leftovers of the integration tests), the list is longer than 500
+  characters, and the namespaces after the cut are searched, so the scoped account is refused. Those cases are then
+  SKIPped, with the list's length as the reason. Delete the leftover namespaces to run them.
+- **Keep the machine awake.** The kind VM's clock stops while a Mac sleeps. Scheduled jobs then lie in Command's
+  future, and the 1-hour scoped token can expire before it is used. Run the suite under `caffeinate -i`.
 - **Failed jobs are unscheduled.** Command re-runs a job that failed (`CompletedWillRetry`) about every 5 minutes, and a
   retry re-applies the same request to whatever the store holds by then. The first real run showed it: a refused Add
   (M4) was retried after M7's Remove had deleted the secret and created it again, so M7 saw the secret still there.
@@ -171,8 +188,9 @@ Exit codes: `0` ok, `1` at least one unexpected FAIL (or cleanup could not verif
   were checked against a real lab (section 12 of the plan lists each as confirmed, corrected or not probed). Staging,
   discovery and inventory have run for real. The first complete run (PASS=80 FAIL=8 XFAIL=5 SKIP=2) was triaged: all
   8 FAILs were suite or Command-behaviour problems, none an extension defect (section 12 of the plan, "What the first
-  complete run taught"); the fixes have been proven offline (`selftest.sh`) and M7's cause on the lab, but the
-  management phase has not been re-run end to end since.
+  complete run taught"). The full suite has since run end to end on the local kind lab (Command 26.2.2, with the
+  trust bundle): `PASS=81 FAIL=4 XFAIL=7 SKIP=1`, where the 4 FAILs were D17a-d, which hit the 500-character
+  ignore-list limit above and are now SKIPped on such a cluster.
 
 ## Staging risk
 

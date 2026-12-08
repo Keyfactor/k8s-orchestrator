@@ -152,6 +152,9 @@ say "-- importing test certificates into Command"
 for c in leaf2 leaf3 leaf4; do cert_import "$c" pfx || die "could not import $c into Command"; done
 cert_import leaf6 der || die "could not import leaf6 into Command"
 
+say "-- making sure Command sends the test chain (trust bundle on Command 26+)"
+chain_setup
+
 say "-- creating management stores (CreateIfMissing)"
 batch_begin
 KP='"KubeNamespace":"'$M'"'

@@ -33,6 +33,8 @@ for a in ${E2E_REST[@]+"${E2E_REST[@]}"}; do
 done
 lab_require_command
 [ "$STAGE" = 1 ] && lab_require_stage
+# the version decides whether management.sh puts the test root into a trust bundle (26+)
+dry || say "Command version: $(command_version || printf 'unknown (could not be read)')"
 
 common=(--prefix "$PREFIX")
 [ -n "$WORK_ARG" ] && common+=(--workdir "$WORK_ARG")

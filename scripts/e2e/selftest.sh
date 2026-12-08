@@ -53,6 +53,13 @@ case ${MOCK_CURL:-down} in
   empty)    printf '[]' > "$out"; printf '200' ;;
   rejected) printf '{"ErrorCode":"0xA0110010","Message":"Jobs could not be scheduled.","FailedOperations":[{"Identifier":"x","Reason":"No private key could be found for the given certificate"}]}' > "$out"; printf '400' ;;
   history)  case $url in *JobHistory*) cp "$MOCK_HIST" "$out" ;; *) printf '{}' > "$out" ;; esac; printf '200' ;;
+  # an empty lab except for the run's trust bundle (id 7), which is gone once it has been deleted
+  tb)       case "$method $url" in
+              "DELETE "*/TrustBundles/7) touch "$MOCK_TB_GONE"; : > "$out"; printf '204' ;;
+              "GET "*/TrustBundles*) if [ -e "$MOCK_TB_GONE" ]; then printf '[]' > "$out"
+                                     else printf '[{"Id":7,"Name":"e2e-selftest-test-pki"},{"Id":8,"Name":"someone-else"}]' > "$out"; fi; printf '200' ;;
+              *) printf '[]' > "$out"; printf '200' ;;
+            esac ;;
 esac
 EOF
 cat > "$T/bin/kubectl" <<'EOF'
@@ -95,6 +102,15 @@ expect_cleanup_fails() { # DESC CURLMODE KUBEMODE [env...]
   if [ "$RC" -ne 0 ] && ! grep -q 'cleanup verified' "$T/out"; then ok "cleanup fails closed: $d (exit $RC)"
   else fail "cleanup must fail and never say 'verified': $d (exit $RC)"; sed 's/^/        /' "$T/out" | tail -5; fi
 }
+
+export MOCK_TB_GONE=$T/tb.gone
+rm -f "$MOCK_TB_GONE"
+run_cleanup tb ok
+if [ "$RC" -eq 0 ] && grep -q 'cleanup verified' "$T/out" \
+   && grep -qx 'DELETE https://command.invalid/KeyfactorAPI/TrustBundles/7' "$MOCK_LOG" \
+   && ! grep -q 'TrustBundles/8' "$MOCK_LOG"; then
+  ok "cleanup deletes the run's trust bundle (and only that one), then verifies it is gone"
+else fail "cleanup must delete trust bundle 7 only (exit $RC)"; grep TrustBundles "$MOCK_LOG" | sed 's/^/        /'; fi
 
 expect_cleanup_fails "Command unreachable (HTTP 000)"        down   ok
 expect_cleanup_fails "Command answers HTTP 500"              http500 ok

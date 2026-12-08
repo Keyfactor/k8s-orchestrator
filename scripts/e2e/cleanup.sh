@@ -78,6 +78,18 @@ if [ "$K8S_ONLY" = 0 ]; then
     left=$(count_lines "$left_ids")
     [ "$left" -gt 0 ] && leftover "$left Command store(s) still present after delete"
 
+    # the trust bundle goes before the certificates: it holds the test root
+    say "-- Command: trust bundle $(tb_name)"
+    tbid=$(trust_bundle_id) || cleanup_abort "could not list the Command trust bundles (API error, see above); not treating that as none"
+    if [ -n "$tbid" ]; then
+      say "found trust bundle id $tbid"
+      delete_trust_bundle || leftover "Command did not accept the delete of trust bundle $(tb_name) (id $tbid)"
+      tbid=$(trust_bundle_id) || cleanup_abort "could not re-list the Command trust bundles to verify the delete (API error, see above)"
+      [ -n "$tbid" ] && leftover "trust bundle $(tb_name) (id $tbid) still present after delete"
+    else
+      say "found none"
+    fi
+
     say "-- Command: certificates issued by the suite's test CAs"
     cids=$(own_cert_ids) || cleanup_abort "could not list the Command certificates (API error, see above); not treating that as an empty list"
     n=$(count_lines "$cids")

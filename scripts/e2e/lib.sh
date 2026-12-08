@@ -299,6 +299,8 @@ api() {
               -H 'Content-Type: application/json' -H 'x-keyfactor-requested-with: APIClient')
   [ -n "${E2E_CA_CERT:-}" ] && args+=(--cacert "$E2E_CA_CERT")
   [ -n "$b" ] && args+=(--data "@$b")
+  # one extra request header, e.g. API_HEADER='x-certificateformat: PEM' api POST /Certificates/Download ...
+  [ -n "${API_HEADER:-}" ] && args+=(-H "$API_HEADER")
   # The token goes to curl through stdin (-K -), never through argv.
   code=$(printf 'header = "Authorization: Bearer %s"\n' "$tok" | curl "${args[@]}" "$url") || code=000
   tok=""
@@ -902,6 +904,124 @@ cert_import() {
 }
 
 cid() { state_get "cid.$1"; }
+
+# ------------------------------------------------- command version / chain ---
+# command_version : Command's version (e.g. 26.2.2.126), cached in the run state. Non-zero when
+# it cannot be read. /Status/ApplicationInfo first; /License (KeyfactorVersion) as the fallback.
+command_version() {
+  local v
+  v=$(state_get command.version)
+  if [ -z "$v" ]; then
+    dry && { printf 'unknown'; return 0; }
+    v=$(api GET /Status/ApplicationInfo 2>/dev/null | jq -r '.Version // empty' 2>/dev/null)
+    [ -n "$v" ] || v=$(api GET /License 2>/dev/null | jq -r '.KeyfactorVersion // empty' 2>/dev/null)
+    [ -n "$v" ] || return 1
+    state_set command.version "$v"
+  fi
+  printf '%s' "$v"
+}
+# command_major : the major version number (26 for 26.2.2.126); non-zero when unknown
+command_major() {
+  local v m
+  v=$(command_version) || return 1
+  m=${v%%.*}
+  case $m in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s' "$m"
+}
+
+# The suite's trust bundle. Command 26.x builds a certificate's chain (for a management Add with the
+# chain, or a download with IncludeChain) only up to a TRUSTED root: a root in a trust bundle, or one
+# reached through AIA URLs. Having the root and intermediate in the Command database is not enough
+# (0xA0110001 "Chain could not be built"; the Add then carries the leaf only). The throwaway test PKI has
+# no AIA, so its root goes into a trust bundle owned by the run. cleanup.sh removes it.
+tb_name() { printf '%s-test-pki' "$PREFIX"; }
+
+# trust_bundle_id : id of the run's trust bundle, empty when there is none. FAILS (non-zero) when
+# Command cannot be asked, so "could not ask" is never read as "none".
+trust_bundle_id() {
+  local j
+  dry && return 0
+  j=$(api GET "/TrustBundles?PageReturned=1&ReturnLimit=500") || return 1
+  printf '%s' "$j" | jq -e 'type == "array"' >/dev/null 2>&1 || { warn "unexpected answer while listing trust bundles (not a JSON array)"; return 1; }
+  printf '%s' "$j" | jq -r --arg n "$(tb_name)" '[.[] | select(.Name == $n) | .Id] | first // empty'
+}
+
+# trust_bundle_ensure CERT_ID... : the run's trust bundle exists and holds these certificates
+trust_bundle_ensure() {
+  local id body have c missing=""
+  if dry; then dsay "create trust bundle $(tb_name) holding the test root (Command 26+ chains only to a trusted root)"; return 0; fi
+  id=$(trust_bundle_id) || return 1
+  body=$(mktemp "$TMPD/tb.XXXXXX") || return 1
+  if [ -z "$id" ]; then
+    printf '%s\n' "$@" | jq -R 'tonumber' | jq -s --arg n "$(tb_name)" \
+      '{Name:$n, Description:"e2e suite: root of the throwaway test PKI (removed by cleanup.sh)", CertificateIds:.}' > "$body"
+    id=$(api POST /TrustBundles "$body" | jq -r '.Id // empty')
+    rm -f "$body"
+    [ -n "$id" ] || return 1
+  else
+    have=$(api GET "/TrustBundles/$id" | jq -r '.CertificateIds[]?') || { rm -f "$body"; return 1; }
+    for c in "$@"; do printf '%s\n' "$have" | grep -x "$c" >/dev/null || missing="$missing $c"; done
+    if [ -n "$missing" ]; then
+      # shellcheck disable=SC2086
+      printf '%s\n' $missing | jq -R 'tonumber' | jq -s '{Certificates: map({CertificateId: .})}' > "$body"
+      api POST "/TrustBundles/$id/Certificates" "$body" >/dev/null || { rm -f "$body"; return 1; }
+    fi
+    rm -f "$body"
+  fi
+  state_set tb.id "$id"
+}
+
+# delete_trust_bundle : remove the run's trust bundle (if any). Non-zero when Command cannot be
+# asked or refuses the delete.
+delete_trust_bundle() {
+  local id
+  if dry; then dsay "DELETE /TrustBundles/<id> for trust bundle $(tb_name) (if present)"; return 0; fi
+  id=$(trust_bundle_id) || return 1
+  [ -n "$id" ] || return 0
+  api DELETE "/TrustBundles/$id" >/dev/null
+}
+
+# chain_len_from_command NAME : how many certificates Command puts in NAME's chain (the chain a
+# management Add with the chain sends). Uses the certificate DOWNLOAD (no private key leaves Command).
+# Prints 0 when Command cannot build the chain; non-zero status only when the request itself failed.
+chain_len_from_command() {
+  local body out code
+  body=$(mktemp "$TMPD/dl.XXXXXX") || return 1
+  jq -n --argjson id "$(cid "$1")" '{CertID:$id, IncludeChain:true, ChainOrder:"EndEntityFirst"}' > "$body"
+  out=$(API_HEADER='x-certificateformat: PEM' api POST /Certificates/Download "$body" 2>/dev/null); code=$(api_code)
+  rm -f "$body"
+  case $code in
+    2??) printf '%s' "$out" | jq -r '.Content // empty' | base64 --decode 2>/dev/null | grep -c 'BEGIN CERTIFICATE' || true ;;
+    4??) printf '0' ;;   # 0xA0110001 "Chain could not be built"
+    *)   return 1 ;;
+  esac
+}
+
+# chain_setup : make sure Command will send the test chain (leaf, intermediate, root) with an Add.
+# On Command 26+ the test root goes into the run's trust bundle first. Then the chain is checked with
+# leaf3; when Command still cannot build it the phase stops, because every chain case (M1, M2, M5,
+# M8a, M8b, M12a, M23b and the "unchanged" checks of M4, M10, M21) would fail for a lab reason.
+# E2E_CHAIN_CHECK=off skips this (the chain cases then show whatever Command does).
+chain_setup() {
+  local ver major root n
+  [ "${E2E_CHAIN_CHECK:-on}" = off ] && { say "chain setup skipped (E2E_CHAIN_CHECK=off)"; return 0; }
+  if dry; then trust_bundle_ensure; dsay "check that Command builds the test chain (download leaf3 with IncludeChain: 3 certificates)"; return 0; fi
+  ver=$(command_version) || die "cannot read the Command version (GET /Status/ApplicationInfo and /License failed)"
+  major=$(command_major) || die "cannot parse the Command version '$ver'"
+  if [ "$major" -ge 26 ] || [ "${E2E_TRUST_BUNDLE:-auto}" = always ]; then
+    root=$(cert_lookup root) || die "cannot look up the test root in Command"
+    [ -n "$root" ] || die "the test root is not in Command (it is imported with the leaf PFX files)"
+    trust_bundle_ensure "$root" || die "could not create trust bundle $(tb_name) with the test root: $(api_reason)"
+    say "Command $ver: test root (Command id $root) is in trust bundle $(tb_name) (id $(state_get tb.id))"
+  else
+    say "Command $ver: no trust bundle needed before 26.x (E2E_TRUST_BUNDLE=always creates one anyway)"
+  fi
+  n=$(chain_len_from_command leaf3) || die "could not ask Command for the chain of leaf3: $(api_reason)"
+  if [ "$n" != 3 ]; then
+    die "Command $ver builds a chain of ${n:-0} certificate(s) for leaf3 instead of 3 (leaf, intermediate, root); every chain case would fail for a lab reason. Check the trust bundle / chain options in Command, or set E2E_CHAIN_CHECK=off"
+  fi
+  say "Command builds the test chain (leaf3: 3 certificates)"
+}
 
 # ------------------------------------------------------------- discovery ----
 # disc_submit TYPE CM DIRS IGNORED EXTENSIONS PATTERNS [KUBECONFIG_FILE]

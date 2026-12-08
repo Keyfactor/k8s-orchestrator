@@ -80,6 +80,15 @@ IGN=$(ns_live | grep -vx "$A" | grep -vx "$B" | paste -sd, -)
 IGN2=$(ns_live | grep -vx "$A" | grep -vx "$B" | grep -vx "$I" | paste -sd, -)
 dry && { IGN="<every namespace except $A and $B>"; IGN2="<same, without $I>"; }
 
+# Command hands the orchestrator at most 500 characters of "Directories to ignore" (measured on Command
+# 26.2.2: the job stored in Command holds the whole list, the extension receives the first 500 characters).
+# The namespaces after the cut are then searched, and the scoped SA is refused there. On a cluster whose
+# namespace names add up to more than that, "every other namespace ignored" cannot be expressed. D17 and D19
+# are then SKIPped with the reason rather than failed for a Command limit.
+IGN_MAX=${E2E_IGNORED_DIRS_MAX:-500}
+ign_fits() { dry || [ "${#1}" -le "$IGN_MAX" ]; }
+ign_why() { printf 'the ignore list for this cluster is %s characters, and Command passes the orchestrator only the first %s (E2E_IGNORED_DIRS_MAX); fewer namespaces are needed for this case' "${#1}" "$IGN_MAX"; }
+
 batch_begin
 # rb_disc LABEL TYPE CM DIRS IGNORED : submit a scoped-SA discovery job; register it only when Command accepted it
 rb_disc() {
@@ -90,12 +99,14 @@ rb_disc() {
     sched_fail "d.$label" "discovery job for $label ($type, scoped service account)"
   fi
 }
-rb_disc D17a K8SSecret   "$PREFIX-sa-sec"  all "$IGN"
-rb_disc D17b K8STLSSecr  "$PREFIX-sa-tls"  all "$IGN"
-rb_disc D17c K8SJKS      "$PREFIX-sa-jks"  all "$IGN"
-rb_disc D17d K8SPKCS12   "$PREFIX-sa-p12"  all "$IGN"
+if ign_fits "$IGN"; then
+  rb_disc D17a K8SSecret   "$PREFIX-sa-sec"  all "$IGN"
+  rb_disc D17b K8STLSSecr  "$PREFIX-sa-tls"  all "$IGN"
+  rb_disc D17c K8SJKS      "$PREFIX-sa-jks"  all "$IGN"
+  rb_disc D17d K8SPKCS12   "$PREFIX-sa-p12"  all "$IGN"
+fi
 rb_disc D18  K8SSecret   "$PREFIX-sa-list" "$A,$I" "$I"
-rb_disc D19  K8SSecret   "$PREFIX-sa-neg"  all "$IGN2"
+ign_fits "$IGN2" && rb_disc D19 K8SSecret "$PREFIX-sa-neg" all "$IGN2"
 
 say "-- waiting for the UO to run the discovery jobs (timeout ${E2E_JOB_TIMEOUT}s each)"
 batch_wait
@@ -111,14 +122,18 @@ d_ok() { # ID CM EXPECTED DESC
   fi
   set_eq "$id" "$desc" "$exp" "$(discovered_paths "$cm")"
 }
-d_ok D17a "$PREFIX-sa-sec" "$(L "$A/secrets/op-pem" "$A/secrets/op-certonly" "$B/secrets/op-b")" \
-  "K8SSecret, scoped SA, dirs=all, every other namespace ignored: Success, only a/b results"
-d_ok D17b "$PREFIX-sa-tls" "$(L "$A/secrets/tls-full" "$A/secrets/tls-certonly" "$B/secrets/tls-b")" \
-  "K8STLSSecr, scoped SA, dirs=all, every other namespace ignored: Success, only a/b results"
-d_ok D17c "$PREFIX-sa-jks" "$(L "$A/secrets/jks-a" "$B/secrets/jks-b")" \
-  "K8SJKS, scoped SA, dirs=all, every other namespace ignored: Success, only a/b results"
-d_ok D17d "$PREFIX-sa-p12" "$(L "$A/secrets/p12-a" "$B/secrets/p12-b")" \
-  "K8SPKCS12, scoped SA, dirs=all, every other namespace ignored: Success, only a/b results"
+D17_DESC="scoped SA, dirs=all, every other namespace ignored: Success, only a/b results"
+if ign_fits "$IGN"; then
+  d_ok D17a "$PREFIX-sa-sec" "$(L "$A/secrets/op-pem" "$A/secrets/op-certonly" "$B/secrets/op-b")" "K8SSecret, $D17_DESC"
+  d_ok D17b "$PREFIX-sa-tls" "$(L "$A/secrets/tls-full" "$A/secrets/tls-certonly" "$B/secrets/tls-b")" "K8STLSSecr, $D17_DESC"
+  d_ok D17c "$PREFIX-sa-jks" "$(L "$A/secrets/jks-a" "$B/secrets/jks-b")" "K8SJKS, $D17_DESC"
+  d_ok D17d "$PREFIX-sa-p12" "$(L "$A/secrets/p12-a" "$B/secrets/p12-b")" "K8SPKCS12, $D17_DESC"
+else
+  skip D17a "K8SSecret, $D17_DESC"  "$(ign_why "$IGN")"
+  skip D17b "K8STLSSecr, $D17_DESC" "$(ign_why "$IGN")"
+  skip D17c "K8SJKS, $D17_DESC"     "$(ign_why "$IGN")"
+  skip D17d "K8SPKCS12, $D17_DESC"  "$(ign_why "$IGN")"
+fi
 d_ok D18 "$PREFIX-sa-list" "$(L "$A/secrets/op-pem" "$A/secrets/op-certonly")" \
   "K8SSecret, scoped SA, dirs=<a>,<ign> with ignored=<ign>: Success"
 
@@ -126,10 +141,15 @@ d_ok D18 "$PREFIX-sa-list" "$(L "$A/secrets/op-pem" "$A/secrets/op-certonly")" \
 if want D19; then
   if dry; then
     verdict D19 1 "negative control: scoped SA with <ign> not ignored fails Forbidden" "job Failure mentioning Forbidden" ""
+  elif ! ign_fits "$IGN2"; then
+    skip D19 "negative control: scoped SA with <ign> not ignored fails Forbidden" "$(ign_why "$IGN2")"
   else
     res=$(job_result d.D19); msg=$(job_message d.D19)
-    ok=0; [ "$res" = Failure ] && printf '%s' "$msg" | grep -Ei 'forbidden|403' >/dev/null && ok=1
-    verdict D19 "$ok" "negative control: scoped SA with <ign> not ignored fails Forbidden" "job Failure mentioning Forbidden/403" \
+    # the refusal must be for <ign> itself: a refusal in another namespace would prove nothing about <ign>
+    # (the namespace name is quoted, and JSON-escaped, inside the API server's message)
+    ok=0; [ "$res" = Failure ] && printf '%s' "$msg" | grep -Ei 'forbidden|403' >/dev/null \
+      && printf '%s' "$msg" | grep -E "namespace[^A-Za-z0-9.-]+${I}([^A-Za-z0-9.-]|\$)" >/dev/null && ok=1
+    verdict D19 "$ok" "negative control: scoped SA with <ign> not ignored fails Forbidden" "job Failure mentioning Forbidden/403 for namespace $I" \
       "job result='$res' status='$(job_status d.D19)' message='$(printf '%s' "$msg" | cut -c1-200)'"
   fi
 fi

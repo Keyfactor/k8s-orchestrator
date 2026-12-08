@@ -162,6 +162,13 @@ ClusterRoleBinding `<p>-ns-lister` (get/list `namespaces` only), and Role + Role
 discovery job is sent. A 1-hour token is written into a kubeconfig (mode 600, work dir only) pointing at the API server
 URL as the UO sees it (`E2E_RBAC_API_SERVER`), and sent to Command only as the discovery job's server password.
 
+D17 and D19 put every other namespace into "Directories to ignore". Command passes the orchestrator only the first
+**500 characters** of that field. This was measured on Command 26.2.2: the job stored in Command holds the whole list,
+but the extension receives it cut at character 500. The namespaces after the cut are then searched, and the scoped
+account is refused there. When the list for the cluster is longer than `E2E_IGNORED_DIRS_MAX` (500), D17a-d and
+D19 are SKIPped with the length as the reason. D19 also checks that the refusal names `<p>-ign` itself, so a refusal
+in some other namespace can no longer pass it.
+
 ## 6. Approve and inventory cases (I)
 
 How each is driven: the store is approved from the discovered entry of the matching discovery case
@@ -200,7 +207,11 @@ How each is driven: certificates are imported into Command (`POST /Certificates/
 with int + root so Command can build the chain, leaf6 as a bare certificate with no key). The inventory phase has by then
 already put the same certificates into Command **without a key**, and an import never adds a key to an existing record,
 so a keyless record of a test certificate is deleted first and the PFX imported again (the import fails the phase when
-the record still has no private key). Stores in `<p>-m` are created
+the record still has no private key). Command 26+ builds the chain only up to a **trusted** root (one in a trust
+bundle, or one reached through AIA). Having the root in the Command database is not enough. So, before any store is
+created, the root of the test PKI goes into a trust bundle owned by the run (`<p>-test-pki`; only on 26+, by the
+version from `GET /Status/ApplicationInfo`). Then the chain of leaf3 is downloaded with `IncludeChain`, which exports
+no private key; anything other than 3 certificates stops the phase. Stores in `<p>-m` are created
 with `CreateIfMissing` (`POST /CertificateStores`, approved, `AgentAssigned`). Operations use
 `POST /CertificateStores/Certificates/Add` (`CertificateId`, `Overwrite`, `IncludePrivateKey`, `Alias`, `PfxPassword`)
 and `.../Remove`. They run in **waves** with at most one operation per store per wave, so each Command job can be
