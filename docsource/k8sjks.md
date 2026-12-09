@@ -47,19 +47,27 @@ the Kubernetes secret.
 - A data field whose name contains an allowed key (for example `jks-password` or `PfxPassword`) is still not read
   as a keystore when it is the field named by `PasswordFieldName` and the password is kept in this secret (no
   `StorePasswordPath`, or a `StorePasswordPath` that names this secret).
-- When `PasswordIsK8SSecret` is `true` and no `StorePasswordPath` is set, the keystore password is read from the
-  `PasswordFieldName` field of this secret. If the secret has no such field, or it is empty, the store password supplied by
-  Keyfactor Command is used and a warning is logged.
-- When `StorePasswordPath` names a password secret that exists but has no `PasswordFieldName` field, the store
-  password supplied by Keyfactor Command is used and a warning is logged. An empty `PasswordFieldName` means
-  `password` in both cases.
+- How the keystore password is chosen. The rule is that a keystore that opened before the upgrade, on 1.3.0 or on
+  2.0.x, keeps opening. These passwords are tried in order:
+  1. The configured Kubernetes source. With `StorePasswordPath` set, that is the `PasswordFieldName` field of that
+     password secret. With `PasswordIsK8SSecret` set to `true` and no `StorePasswordPath`, it is the `PasswordFieldName`
+     field of this secret. A missing or empty field is skipped with a warning.
+  2. The store password supplied by Keyfactor Command.
+  3. Only when Command supplied no store password and no `StorePasswordPath` is set: the `PasswordFieldName` field of
+     this secret, even when `PasswordIsK8SSecret` is not set (as 1.3.0 did).
+
+  An existing keystore is opened with the first of these that works, and is saved again with that same password. When
+  it opens only with a later one, a warning names the one that worked; make the two sources agree to remove it. Only a
+  wrong password moves on to the next one: a damaged keystore fails straight away. An empty `PasswordFieldName` means
+  `password`. No job writes a password into any secret.
 - **Planned change.** A data field is currently read as a keystore when the part of its name after the last `.`
   contains an allowed key. That is looser than discovery, which requires the name to equal an allowed key or end
   with `.<allowed key>`. A future release will use the discovery rule for inventory and management too. Until then
   nothing changes, but a field that is read only because of the looser rule is logged with a Warning (`is read as a
   ... keystore only because its name contains an allowed key`). If that field is a keystore, add its exact name to
   `CertificateDataFieldName` so it stays in the store's inventory after the change.
-- When `StorePasswordPath` is set and that password secret does not exist, inventory and management jobs fail with
+- When `StorePasswordPath` is set and that password secret does not exist, the store password supplied by Command is
+  used and a warning is logged. If Command supplied no store password either, inventory and management jobs fail with
   a message naming the password secret. Nothing is submitted, so Command keeps the store's existing inventory.
 - A Management Add into an existing secret that has no data creates a new keystore in it. Inventory of such a secret
   fails with `secret is empty`.

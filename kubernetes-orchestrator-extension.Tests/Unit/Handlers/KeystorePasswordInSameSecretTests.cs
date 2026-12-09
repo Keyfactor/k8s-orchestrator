@@ -185,17 +185,17 @@ public class KeystorePasswordInSameSecretTests
     }
 
     [Fact]
-    public void Jks_PasswordIsK8SSecret_WrongPasswordInField_Fails()
+    public void Jks_PasswordIsK8SSecret_WrongPasswordInField_FallsBackToTheCommandPassword()
     {
-        // The field is authoritative once it is used: a wrong value fails the job rather than silently trying the
-        // Command password.
+        // A keystore that opened on 1.3.0 or 2.0.1 (both used the Command password here) keeps opening: the field is
+        // tried first, then the Command password, with a warning (KeystorePasswordPrecedenceTests covers the details).
         var data = new Dictionary<string, byte[]>
         {
             ["keystore.jks"] = Jks(CommandPw),
             ["password"] = Text("not-the-password")
         };
 
-        Assert.ThrowsAny<Exception>(() => InventoryJks(data, Context(true, "password")));
+        Assert.Single(InventoryJks(data, Context(true, "password")));
     }
 
     [Fact]

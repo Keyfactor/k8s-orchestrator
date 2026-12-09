@@ -158,64 +158,78 @@ public abstract class SecretHandlerBase : ISecretHandler
 
     #region Protected Helpers
 
+    /// <summary>A store password to try, and where it came from (for log messages; never the password itself).</summary>
+    protected sealed record StorePasswordCandidate(string Password, string Source);
+
     /// <summary>
-    /// Resolves the store password. In order: the separate password secret named by <c>StorePasswordPath</c>; the
-    /// <c>PasswordFieldName</c> field of the keystore's own secret when <c>PasswordIsK8SSecret</c> is set and there is
-    /// no <c>StorePasswordPath</c>; otherwise the store password supplied by Command.
+    /// The store passwords to try, in order. The rule is that a keystore that opened on 1.3.0 or on 2.0.x keeps opening:
+    /// <list type="number">
+    /// <item>The configured Kubernetes source: the <c>PasswordFieldName</c> field of the secret named by
+    /// <c>StorePasswordPath</c>, or, when <c>PasswordIsK8SSecret</c> is set without a <c>StorePasswordPath</c>, of the
+    /// keystore's own secret (2.0.x read the <c>StorePasswordPath</c> secret first).</item>
+    /// <item>The store password supplied by Command (1.3.0 always tried this first).</item>
+    /// <item>Without a Command password and without <c>StorePasswordPath</c>: the <c>PasswordFieldName</c> field of the
+    /// keystore's own secret even when <c>PasswordIsK8SSecret</c> is not set, as 1.3.0 did.</item>
+    /// </list>
+    /// A <c>StorePasswordPath</c> secret that does not exist is skipped with a warning when Command supplied a password (as
+    /// 1.3.0 did), and fails the job when it did not: there is then no password at all, and reporting the store as
+    /// missing would submit an empty inventory.
     /// </summary>
     /// <param name="secret">The keystore secret, or null when it does not exist yet.</param>
-    /// <returns>The resolved password string.</returns>
-    protected string ResolvePassword(V1Secret secret)
+    protected IReadOnlyList<StorePasswordCandidate> ResolvePasswordCandidates(V1Secret secret)
     {
+        var candidates = new List<StorePasswordCandidate>();
+        var fieldName = string.IsNullOrEmpty(Context.PasswordFieldName) ? "password" : Context.PasswordFieldName;
+        var commandPassword = Context.StorePassword;
+
         if (!string.IsNullOrEmpty(Context.PasswordSecretPath))
         {
             var pathParts = Context.PasswordSecretPath.Split('/');
             var passwordNamespace = pathParts.Length > 1 ? pathParts[0] : Context.KubeNamespace;
             var passwordSecretName = pathParts.Length > 1 ? pathParts[^1] : pathParts[0];
+            var where = $"{LogEscaping.Escape(passwordNamespace)}/{LogEscaping.Escape(passwordSecretName)}";
 
-            V1Secret buddySecret;
+            V1Secret buddySecret = null;
             try
             {
                 buddySecret = KubeClient.ReadBuddyPass(passwordSecretName, passwordNamespace);
             }
             catch (StoreNotFoundException)
             {
-                // A missing PASSWORD secret is not a missing store: rethrown as StoreNotFoundException, inventory would
+                // A missing PASSWORD secret is not a missing store: reported as StoreNotFoundException, inventory would
                 // submit an empty inventory as Success and Command would remove every alias of the keystore.
-                throw new InvalidK8SSecretException(
-                    $"The store password secret '{LogEscaping.Escape(passwordNamespace)}/{LogEscaping.Escape(passwordSecretName)}' (StorePasswordPath) was not " +
-                    "found; the keystore cannot be opened. Create the secret or correct StorePasswordPath.");
+                if (string.IsNullOrEmpty(commandPassword))
+                    throw new InvalidK8SSecretException(
+                        $"The store password secret '{where}' (StorePasswordPath) was not found and Keyfactor Command " +
+                        "supplied no store password; the keystore cannot be opened. Create the secret or correct " +
+                        "StorePasswordPath.");
+                Logger.LogWarning(
+                    "The store password secret '{Where}' (StorePasswordPath) was not found; using the store password " +
+                    "supplied by Command", where);
             }
-            var fieldName = string.IsNullOrEmpty(Context.PasswordFieldName) ? "password" : Context.PasswordFieldName;
+
             if (buddySecret?.Data != null &&
                 buddySecret.Data.TryGetValue(fieldName, out var passwordBytes) && passwordBytes != null)
-                return Encoding.UTF8.GetString(passwordBytes).TrimEnd('\n', '\r');
-
-            // The fallback is kept so a store that works today keeps working, but it must not go unnoticed: the
-            // keystore is opened (or a new one is written) with a password other than the configured one.
-            Logger.LogWarning(
-                "The store password secret '{Namespace}/{Name}' (StorePasswordPath) has no '{Field}' field " +
-                "(PasswordFieldName); using the store password supplied by Command",
-                LogEscaping.Escape(passwordNamespace), LogEscaping.Escape(passwordSecretName),
-                LogEscaping.Escape(fieldName));
+                candidates.Add(new StorePasswordCandidate(Encoding.UTF8.GetString(passwordBytes).TrimEnd('\n', '\r'),
+                    $"'{LogEscaping.Escape(fieldName)}' field of the store password secret '{where}' (StorePasswordPath)"));
+            else if (buddySecret != null)
+                // The fallback is kept so a store that works today keeps working, but it must not go unnoticed: the
+                // keystore is opened (or a new one is written) with a password other than the configured one.
+                Logger.LogWarning(
+                    "The store password secret '{Where}' (StorePasswordPath) has no '{Field}' field " +
+                    "(PasswordFieldName); using the store password supplied by Command",
+                    where, LogEscaping.Escape(fieldName));
         }
         else if (Context.PasswordIsK8SSecret)
         {
             // The password is kept in the keystore's own secret, in the field named by PasswordFieldName.
-            var fieldName = string.IsNullOrEmpty(Context.PasswordFieldName) ? "password" : Context.PasswordFieldName;
-            if (secret?.Data != null && secret.Data.TryGetValue(fieldName, out var passwordBytes) &&
-                passwordBytes is { Length: > 0 })
-            {
-                Logger.LogDebug("Using the store password from field '{Field}' of the keystore secret",
-                    LogEscaping.Escape(fieldName));
-                return Encoding.UTF8.GetString(passwordBytes).TrimEnd('\n', '\r');
-            }
-
-            // Not an error: a store that worked with the Command-supplied password keeps working. A secret that
-            // does not exist yet (new store) has nothing to read, so that case is not worth a warning. An EMPTY
-            // field is treated like a missing one here (unlike the StorePasswordPath secret above, whose empty
-            // value is used as an empty password); the warning says which of the two it was.
-            if (secret != null)
+            if (TryReadOwnSecretField(secret, fieldName, out var ownPassword))
+                candidates.Add(new StorePasswordCandidate(ownPassword,
+                    $"'{LogEscaping.Escape(fieldName)}' field (PasswordFieldName) of the keystore secret"));
+            // A secret that does not exist yet (new store) has nothing to read, so that case is not worth a warning.
+            // An EMPTY field is treated like a missing one here (unlike the StorePasswordPath secret above, whose
+            // empty value is used as an empty password); the warning says which of the two it was.
+            else if (secret != null)
                 Logger.LogWarning(
                     "PasswordIsK8SSecret is set without a StorePasswordPath, but the '{Field}' field (PasswordFieldName) " +
                     "of secret '{Namespace}/{Name}' is {State}; using the store password supplied by Command",
@@ -224,7 +238,84 @@ public abstract class SecretHandlerBase : ISecretHandler
                     secret.Data != null && secret.Data.ContainsKey(fieldName) ? "empty" : "missing");
         }
 
-        return Context.StorePassword ?? "";
+        if (!string.IsNullOrEmpty(commandPassword))
+            candidates.Add(new StorePasswordCandidate(commandPassword, "store password supplied by Command"));
+        else if (string.IsNullOrEmpty(Context.PasswordSecretPath) && !Context.PasswordIsK8SSecret &&
+                 TryReadOwnSecretField(secret, fieldName, out var implicitPassword))
+            // 1.3.0: with no Command password, the keystore secret's own password field was used without the flag.
+            candidates.Add(new StorePasswordCandidate(implicitPassword,
+                $"'{LogEscaping.Escape(fieldName)}' field (PasswordFieldName) of the keystore secret, as Command " +
+                "supplied no store password"));
+
+        // The same value from two sources is tried once; nothing at all means an empty password (2.0.x behaviour).
+        var distinct = candidates.GroupBy(c => c.Password, StringComparer.Ordinal).Select(g => g.First()).ToList();
+        if (distinct.Count == 0) distinct.Add(new StorePasswordCandidate("", "empty store password"));
+        return distinct;
+    }
+
+    private static bool TryReadOwnSecretField(V1Secret secret, string fieldName, out string password)
+    {
+        password = null;
+        if (secret?.Data == null || !secret.Data.TryGetValue(fieldName, out var bytes) || bytes is not { Length: > 0 })
+            return false;
+        password = Encoding.UTF8.GetString(bytes).TrimEnd('\n', '\r');
+        return true;
+    }
+
+    /// <summary>
+    /// The password a NEW keystore is written with: the first candidate of <see cref="ResolvePasswordCandidates"/>.
+    /// An existing keystore is opened (and saved again) with <see cref="WithStorePassword{T}"/> instead.
+    /// </summary>
+    /// <param name="secret">The keystore secret, or null when it does not exist yet.</param>
+    protected string ResolvePassword(V1Secret secret) => ResolvePasswordCandidates(secret)[0].Password;
+
+    /// <summary>
+    /// Runs <paramref name="open"/> with each candidate password in turn until one opens the keystore, so a store whose
+    /// configured password source and Command disagree keeps working. Only a wrong-password failure moves on to the next
+    /// candidate; any other failure, or a wrong password on the last candidate, is thrown. When a later candidate is the
+    /// one that worked, a warning names it, so the disagreement gets fixed.
+    /// </summary>
+    /// <param name="candidates">From <see cref="ResolvePasswordCandidates"/>.</param>
+    /// <param name="what">What is being opened, for the warning (e.g. "keystore field 'keystore.jks'").</param>
+    /// <param name="open">Opens (or opens and updates) the keystore with the given password.</param>
+    protected T WithStorePassword<T>(IReadOnlyList<StorePasswordCandidate> candidates, string what, Func<string, T> open)
+    {
+        for (var i = 0; ; i++)
+        {
+            try
+            {
+                var result = open(candidates[i].Password);
+                if (i > 0)
+                    Logger.LogWarning(
+                        "{What} of '{Namespace}/{Name}' does not open with the {First}; it opened with the {Used}. " +
+                        "Make the two agree to remove this warning",
+                        what, LogEscaping.Escape(Context.KubeNamespace), LogEscaping.Escape(Context.KubeSecretName),
+                        candidates[0].Source, candidates[i].Source);
+                return result;
+            }
+            catch (Exception ex) when (i < candidates.Count - 1 && IsWrongStorePassword(ex))
+            {
+                Logger.LogDebug("{What} does not open with the {Source}; trying the {Next}",
+                    what, candidates[i].Source, candidates[i + 1].Source);
+            }
+        }
+    }
+
+    /// <summary>
+    /// True when a keystore failed to open because of its password: JKS "password incorrect or store tampered with",
+    /// PKCS12 MAC or decryption failure, or the JKS serializer's refusal of an empty password.
+    /// </summary>
+    internal static bool IsWrongStorePassword(Exception ex)
+    {
+        if (JobCertificateParser.IsPkcs12PasswordFailure(ex)) return true;
+        for (var e = ex; e != null; e = e.InnerException)
+        {
+            if (e.Message == null) continue;
+            if (e.Message.Contains("password incorrect or store tampered with", StringComparison.OrdinalIgnoreCase) ||
+                e.Message.Contains("store password is null or empty", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>

@@ -13,6 +13,7 @@ using k8s.Models;
 using Keyfactor.Extensions.Orchestrator.K8S.Clients;
 using Keyfactor.Extensions.Orchestrator.K8S.Jobs;
 using Keyfactor.Extensions.Orchestrator.K8S.Serializers.K8SPKCS12;
+using Keyfactor.Extensions.Orchestrator.K8S.Utilities;
 using Keyfactor.Orchestrators.Extensions;
 using Microsoft.Extensions.Logging;
 using Org.BouncyCastle.Pkcs;
@@ -87,11 +88,12 @@ public class Pkcs12SecretHandler : SecretHandlerBase
             var result = new Dictionary<string, KeystoreAliasEntry>();
 
             // Once per read, not per keystore field: it may read the password secret and log a warning.
-            var password = k8sData.Inventory.Count > 0 ? ResolvePassword(k8sData.Secret) : null;
+            var passwords = k8sData.Inventory.Count > 0 ? ResolvePasswordCandidates(k8sData.Secret) : null;
 
             foreach (var (keyName, keyBytes) in k8sData.Inventory)
             {
-                var store = serializer.DeserializeRemoteCertificateStore(keyBytes, keyName, password);
+                var store = WithStorePassword(passwords, $"PKCS12 keystore field '{LogEscaping.Escape(keyName)}'",
+                    pw => serializer.DeserializeRemoteCertificateStore(keyBytes, keyName, pw));
 
                 foreach (var alias in store.Aliases)
                 {
@@ -225,8 +227,8 @@ public class Pkcs12SecretHandler : SecretHandlerBase
                 };
             }
 
-            // Get password
-            var storePassword = ResolvePassword(k8sData.Secret);
+            // Get password: an existing keystore is opened, and saved again, with whichever candidate opens it
+            var passwords = ResolvePasswordCandidates(k8sData.Secret);
 
             var (_, certAlias, existingData, existingKeyName) =
                 ParseKeystoreAlias(alias, k8sData.Inventory, "keystore.pfx");
@@ -237,14 +239,15 @@ public class Pkcs12SecretHandler : SecretHandlerBase
             byte[] newCertBytes = certObj.Pkcs12 ?? certObj.CertBytes;
 
             // Use serializer to update the PKCS12 store
-            var newPkcs12Bytes = serializer.CreateOrUpdatePkcs12(
-                newCertBytes,
-                certObj.Password,
-                certAlias,
-                existingData,
-                storePassword,
-                remove: false,
-                includeChain: Context.IncludeCertChain);
+            var newPkcs12Bytes = WithStorePassword(passwords, $"PKCS12 keystore field '{LogEscaping.Escape(existingKeyName)}'",
+                pw => serializer.CreateOrUpdatePkcs12(
+                    newCertBytes,
+                    certObj.Password,
+                    certAlias,
+                    existingData,
+                    pw,
+                    remove: false,
+                    includeChain: Context.IncludeCertChain));
 
             // Update the k8sData inventory
             if (k8sData.Inventory == null)
@@ -280,8 +283,8 @@ public class Pkcs12SecretHandler : SecretHandlerBase
                 Context.PasswordFieldName ?? "",
                 keys.ToList());
 
-            // Get password
-            var storePassword = ResolvePassword(k8sData.Secret);
+            // Get password: the keystore is opened, and saved again, with whichever candidate opens it
+            var passwords = ResolvePasswordCandidates(k8sData.Secret);
 
             var (_, certAlias, existingData, existingKeyName) =
                 ParseKeystoreAlias(alias, k8sData.Inventory, "keystore.pfx");
@@ -292,14 +295,15 @@ public class Pkcs12SecretHandler : SecretHandlerBase
             }
 
             // Use serializer to remove from the PKCS12 store
-            var newPkcs12Bytes = serializer.CreateOrUpdatePkcs12(
-                null,
-                null,
-                certAlias,
-                existingData,
-                storePassword,
-                remove: true,
-                includeChain: false);
+            var newPkcs12Bytes = WithStorePassword(passwords, $"PKCS12 keystore field '{LogEscaping.Escape(existingKeyName)}'",
+                pw => serializer.CreateOrUpdatePkcs12(
+                    null,
+                    null,
+                    certAlias,
+                    existingData,
+                    pw,
+                    remove: true,
+                    includeChain: false));
 
             // Update the k8sData inventory
             k8sData.Inventory[existingKeyName] = newPkcs12Bytes;
