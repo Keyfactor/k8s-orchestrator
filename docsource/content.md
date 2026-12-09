@@ -78,6 +78,29 @@ Leave **Server Password blank** (select "No value" in the Command UI) for stores
 For full setup instructions, scripts, example kubeconfig files, and the UO deployment manifest for all
 three authentication methods, see the [service account setup guide](./scripts/kubernetes/README.md).
 
+### Certificate chains on Keyfactor Command 26.x: trust bundle required
+
+The extension does not build certificate chains itself. A store with `IncludeCertChain` set writes the chain that
+Keyfactor Command sends with the certificate:
+- for `K8SSecret`, `K8STLSSecr`, `K8SNS` and `K8SCluster`, the intermediate and root certificates go into `tls.crt`
+  (or into `ca.crt` with `SeparateChain`);
+- for `K8SJKS` and `K8SPKCS12`, they go into the chain of the keystore entry.
+
+Keyfactor Command 26.x sends that chain only when it can build it up to a **trusted** root. The root counts as trusted
+when it is in a **trust bundle**, or when Command can fetch the issuer certificates from the certificates' AIA
+(Authority Information Access) URLs. Having the intermediate and root certificates in the Command database is not
+enough on 26.x, although it was on 25.x.
+
+When Command cannot build the chain:
+- it sends the leaf certificate only, and the job still succeeds, so the secret or keystore holds just the leaf;
+- Command logs `Unable to build certificate chain. Processing will continue as though there is not one`.
+
+**On Keyfactor Command 26.x, add the root certificate of every CA whose certificates you deploy with their chain to a
+trust bundle.** On Command 26.2.2 the trust bundle did not need to be assigned to the certificate store.
+
+To check a certificate before you deploy it, download it from Command with its chain included. If the download fails
+with "Chain could not be built", an Add of that certificate carries the leaf only.
+
 ## Terraform Modules
 
 Reusable Terraform modules are available for all store types using the [Keyfactor Terraform Provider](https://registry.terraform.io/providers/keyfactor-pub/keyfactor/latest). See the [terraform/](./terraform/) directory for modules, examples, and documentation.
@@ -99,3 +122,75 @@ The Kubernetes Orchestrator Extension supports certificate discovery jobs.  This
    ![discover_server_password.png](./docs/screenshots/discovery/discover_server_password.png)
 5. Click the "Save" button and wait for the Orchestrator to run the job. This may take some time depending on the number of certificates in the store and the Orchestrator's check-in schedule.
 
+**Keep `Directories to ignore` at 500 characters or fewer** (commas included):
+- **Keyfactor Command 26.x** accepts a longer value but passes only the first 500 characters to the orchestrator, and
+  drops the rest without an error. The namespaces after the cut are searched. If the service account may not list
+  secrets in one of them, the discovery job fails with `Forbidden`.
+- **Keyfactor Command 25.x** stores at most 512 characters. Scheduling a job with a longer value fails with "Keyfactor
+  encountered an error processing the request".
+
+To exclude many namespaces, name the namespaces to search in `Directories to search` instead of using `all` with a long
+ignore list, or split the discovery into several jobs. On 25.x, `Directories to search` is also stored in at most 512
+characters; its limit on 26.x has not been measured.
+
+## Troubleshooting
+
+### Job inputs log line
+
+At the start of every job (Inventory, Management, Discovery, Reenrollment) the extension logs one `Information` line describing everything Keyfactor Command sent, so a failed job can be diagnosed from the orchestrator log alone:
+
+```
+Job inputs received from Command: JobId=... JobHistoryId=... Capability='CertStores.K8SNS.Management' ... OperationType=Add Overwrite=False ... Alias='tls/my-secret' Thumbprint=NULL ContentsFormat='0' Contents={base64Len=7512, bytes=5633, looksLike=PKCS12} PrivateKeyPassword=PRESENT ...
+```
+
+- `Contents` gives the payload size and a structural guess (`PKCS12`, `DER_X509`, `PEM` for a certificate PEM, `PEM_NON_CERT` for other PEM such as a bare key). Certificate contents are never logged.
+- Secret fields (`ServerUsername`, `ServerPassword`, `StorePassword`, `PrivateKeyPassword`) are only logged as `NULL`, `EMPTY` or `PRESENT`; their values and lengths are never logged. Store and job properties are printed in clear only if they're known non-secret fields; any other property (including reenrollment `subjectText`/`SANs`, which can contain personal data) is presence-only, and reenrollment SANs are reduced to a count per SAN type.
+- Values printed in clear are single-quoted, with `\`, `'`, control, bidi and zero-width characters escaped (as `\uXXXX`); property keys also escape spaces, `=`, `,`, `{` and `}`.
+- A certificate deployed **with** its private key normally arrives as `looksLike=PKCS12` with `PrivateKeyPassword=PRESENT`. A deployment **without** a private key arrives as `looksLike=DER_X509` with `PrivateKeyPassword=NULL` (or `EMPTY`); either is expected for a key-less deployment.
+
+### Audit log records
+
+Secret access is logged at `Information` level as single-line `AUDIT` records, all written to one logger named `Keyfactor.Extensions.Orchestrator.K8S.Audit`. Every record carries the Keyfactor Command `JobHistoryId` of the job that made the call, so records from jobs that run at the same time can be told apart and correlated with Command:
+
+- `AUDIT store_access: JobType=... Capability=... StorePath=... Namespace=... SecretName=... JobHistoryId=... Outcome=...` at the start and end of every Inventory, Management and Discovery job. `Outcome` is `STARTED`, then `COMPLETED`, `WARNING` or `FAILED`, matching the result reported to Command. A job that fails while it is being initialized (for example an unusable kubeconfig), before any secret is accessed, writes only the `FAILED` record.
+- `AUDIT secret_read: SecretName=... Namespace=... Found=... JobHistoryId=... Outcome=...`, `AUDIT secret_write: Operation=CREATE|UPDATE SecretName=... Namespace=... JobHistoryId=... Outcome=...` and `AUDIT secret_delete: SecretName=... Namespace=... JobHistoryId=... Outcome=...` for each secret read, written or deleted, for every store type (including the `K8SJKS`/`K8SPKCS12` keystore secret and a buddy password secret).
+- `AUDIT secret_list: Namespace=... Count=... JobHistoryId=... Outcome=...` for each list call on a namespace's secrets (`K8SCluster`/`K8SNS` inventory and discovery). A list returns the data of every secret in the namespace, so it is recorded like a read.
+- `K8SCluster`/`K8SNS` inventory also writes one `AUDIT secret_read: ... Source=LIST ...` record for each secret it inventories from a list response.
+- `AUDIT store_password_fallback: StorePath=... Namespace=... SecretName=... Configured=... Used=... Reason=... JobHistoryId=... Outcome=FALLBACK` is written when a `K8SJKS`/`K8SPKCS12` keystore is opened, or written, with a password other than the configured one.
+  - `Reason` is one of: `WRONG_PASSWORD` (the configured password did not open the keystore), `PASSWORD_SECRET_NOT_FOUND`, `PASSWORD_FIELD_MISSING` or `PASSWORD_FIELD_EMPTY`.
+  - `Configured` and `Used` are source labels, never a password: `StorePasswordPath(<namespace>/<name>).<field>`, `KeystoreSecret.<field>` or `CommandStorePassword`.
+  - The job still reports success to Command, so this record is the trace that, for example, a rotated password source did not take effect.
+- `AUDIT keystore_alias_replaced: StorePath=... Namespace=... SecretName=... Field=... Alias=... Overwrite=false JobHistoryId=... Outcome=REPLACED` is written when a `K8SJKS`/`K8SPKCS12` Add replaced an alias that was already in the keystore although the job's Overwrite flag was false. The job reports success; the record shows that a certificate was replaced without Overwrite being selected.
+- `AUDIT discovery_scope: JobHistoryId=... Namespaces=... Ignored=...` once a discovery job has resolved which namespaces to search, before any secret is listed (a job that fails before that, e.g. on invalid settings, has only its `store_access` records), because the `store_access` record of a discovery job carries the default namespace rather than the namespaces searched.
+
+Records are written after the Kubernetes API call returns. `Outcome` is `SUCCESS`, `NOT_FOUND` (a read of a secret that does not exist), or `FAILED:<HTTP status>` / `FAILED:<error type>` for a call that failed, so a denied or failed attempt is recorded and never looks like a completed change. A create, update or delete (`secret_write`, `secret_delete`) also writes a record with `Outcome=STARTED` immediately before the call, so a change that reached the cluster is on record even if the orchestrator stops before the outcome record is written. A `STARTED` record with no outcome record after it for the same job means the result of that change is unknown. A call that is retried after a connection error leaves one record per attempt. Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.
+
+The extension writes these records; whether they are kept is decided by the Universal Orchestrator's logging configuration:
+
+- The `Keyfactor.Extensions.Orchestrator.K8S.Audit` logger must stay enabled at `Info`. A logging rule that raises the level of this logger, or of all loggers, to `Warn` or above drops every audit record, with no other sign that it happened.
+- All audit records share that one logger name, so they can be kept at `Info` and sent to a separately retained target whatever level the rest of the extension logs at. For example, in the orchestrator's NLog configuration:
+
+  ```xml
+  <targets>
+    <target name="k8sAudit" xsi:type="File"
+            fileName="${basedir}/logs/k8s-audit.log"
+            archiveEvery="Day" maxArchiveFiles="400" />
+  </targets>
+  <rules>
+    <!-- Independent of the level set for other loggers. Add final="true" to keep these records out of the main log. -->
+    <logger name="Keyfactor.Extensions.Orchestrator.K8S.Audit" minlevel="Info" writeTo="k8sAudit" />
+  </rules>
+  ```
+
+  Adapt the target, path and retention to your environment. Protecting the records against modification is a property of where they are sent (for example a forwarder to a SIEM or write-once storage), not of the extension.
+
+### "Certificate data is a PKCS12/PFX file but could not be decrypted" (or "could not be loaded")
+
+The job received a PKCS12/PFX payload that could not be opened. The message says which password state was received (`not supplied (NULL)`, `empty`, or present):
+
+- **could not be decrypted**: the MAC check or key decryption failed, so the password Keyfactor Command supplied is missing, empty or wrong, or the file is corrupted. If the message says the password *passed the file's integrity (MAC) check*, the file uses a separate privacy password for the key, or it is corrupted.
+- **could not be loaded**: the file is a PFX but failed to load for another reason. If the message says the password *was verified by the file's integrity (MAC) check*, the password is correct and the file is malformed or uses an algorithm the extension cannot process. Otherwise the password may still be wrong.
+
+The job failure message shown in Keyfactor Command includes only the exception type. The underlying library error is in the orchestrator log, on the `Certificate data is PKCS12 but ...` line for the same job.
+
+Check the `Job inputs` line for the same job (`looksLike=PKCS12` with `PrivateKeyPassword=NULL`/`EMPTY`), then check in Keyfactor Command how the job was created and whether Command holds the certificate's private key.
