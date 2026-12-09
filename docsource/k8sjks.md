@@ -51,15 +51,20 @@ the Kubernetes secret.
   2.0.x, keeps opening. These passwords are tried in order:
   1. The configured Kubernetes source. With `StorePasswordPath` set, that is the `PasswordFieldName` field of that
      password secret. With `PasswordIsK8SSecret` set to `true` and no `StorePasswordPath`, it is the `PasswordFieldName`
-     field of this secret. A missing or empty field is skipped with a warning.
+     field of this secret. A missing or empty field is skipped with a warning. An empty value in the `StorePasswordPath`
+     secret is still tried last, so an existing keystore with an empty password keeps opening; a new keystore is
+     never written without a password when Command supplied one.
   2. The store password supplied by Keyfactor Command.
   3. Only when Command supplied no store password and no `StorePasswordPath` is set: the `PasswordFieldName` field of
      this secret, even when `PasswordIsK8SSecret` is not set (as 1.3.0 did).
 
   An existing keystore is opened with the first of these that works, and is saved again with that same password. When
-  it opens only with a later one, a warning names the one that worked; make the two sources agree to remove it. Only a
-  wrong password moves on to the next one: a damaged keystore fails straight away. An empty `PasswordFieldName` means
-  `password`. No job writes a password into any secret.
+  it opens only with a later one, a warning names the one that worked; make the two sources agree to remove it. Each
+  such fallback is also recorded as `AUDIT store_password_fallback` (see "Audit log records"). Only a password failure
+  moves on to the next one. JKS and PKCS12 cannot tell a wrong password from a damaged or tampered keystore, so such a
+  keystore is tried with every candidate and then fails. A new keystore field added to a secret that already holds a
+  keystore gets that keystore's password. An empty `PasswordFieldName` means `password`. No job writes a password into
+  any secret.
 - **Planned change.** A data field is currently read as a keystore when the part of its name after the last `.`
   contains an allowed key. That is looser than discovery, which requires the name to equal an allowed key or end
   with `.<allowed key>`. A future release will use the discovery rule for inventory and management too. Until then

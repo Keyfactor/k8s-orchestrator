@@ -233,6 +233,11 @@ public class Pkcs12SecretHandler : SecretHandlerBase
             var (_, certAlias, existingData, existingKeyName) =
                 ParseKeystoreAlias(alias, k8sData.Inventory, "keystore.pfx");
 
+            // A new keystore field gets the password of the keystore already in the secret
+            if (existingData == null)
+                passwords = PreferPasswordOfExistingKeystore(passwords, k8sData.Inventory, existingKeyName,
+                    (bytes, field, pw) => serializer.DeserializeRemoteCertificateStore(bytes, field, pw));
+
             // Get certificate bytes for the serializer
             // Use PKCS12 if available (for certificates with private keys), otherwise use raw cert bytes
             // (for certificate-only entries like trusted CA certs)

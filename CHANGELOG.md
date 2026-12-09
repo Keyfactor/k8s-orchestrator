@@ -29,7 +29,12 @@
   - the store password supplied by Command;
   - when Command supplied no store password and no `StorePasswordPath` is set, the keystore secret's own `PasswordFieldName` field even without `PasswordIsK8SSecret`.
 
-  An existing keystore is opened with the first password that works and is saved again with that same password. A warning names it when it was not the first. Only a wrong password moves on to the next candidate; a damaged keystore still fails.
+  An existing keystore is opened with the first password that works and is saved again with that same password.
+  - When that was not the first candidate, a warning names it, and an `AUDIT store_password_fallback` record (labels only, never a password) is written, as it is for a configured source that could not be used.
+  - Only a password failure moves on to the next candidate. JKS/PKCS12 cannot tell a wrong password from a damaged keystore, so a damaged keystore is tried with every candidate and then fails.
+  - An empty value in the `StorePasswordPath` secret is tried last, so a new keystore is never written without a password when Command supplied one.
+  - A new keystore field added to a secret that already holds a keystore gets that keystore's password.
+  - `CertificateDataFieldName` entries are trimmed (`a.jks, b-jks` is `a.jks` and `b-jks`).
 
   Before this change, 2.0.x always used the `StorePasswordPath` secret when it existed, and otherwise the Command password. It ignored `PasswordIsK8SSecret`, and with no Command password it used an empty one. 1.3.0 used the Command password whenever one was supplied, and the Kubernetes secret only when it was not; it also ignored `PasswordIsK8SSecret`. No released version, and no job of this one, writes a password into a secret.
 

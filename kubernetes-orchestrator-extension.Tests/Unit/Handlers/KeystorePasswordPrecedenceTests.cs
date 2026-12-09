@@ -41,7 +41,7 @@ public class KeystorePasswordPrecedenceTests
     private const string StalePw = "stale-pw";
 
     private static ISecretOperationContext Context(bool passwordIsK8SSecret, string storePasswordPath = "",
-        string commandPassword = CommandPw, string passwordField = "password")
+        string commandPassword = CommandPw, string passwordField = "password", string certificateDataFieldName = "")
     {
         var mock = new Mock<ISecretOperationContext>();
         mock.Setup(c => c.KubeNamespace).Returns(Ns);
@@ -52,8 +52,20 @@ public class KeystorePasswordPrecedenceTests
         mock.Setup(c => c.PasswordFieldName).Returns(passwordField);
         mock.Setup(c => c.PasswordIsK8SSecret).Returns(passwordIsK8SSecret);
         mock.Setup(c => c.IncludeCertChain).Returns(true);
-        mock.Setup(c => c.CertificateDataFieldName).Returns(string.Empty);
+        mock.Setup(c => c.CertificateDataFieldName).Returns(certificateDataFieldName);
         return mock.Object;
+    }
+
+    private static bool P12OpensWith(byte[] data, string password)
+    {
+        try
+        {
+            var store = new Pkcs12StoreBuilder().Build();
+            using var ms = new MemoryStream(data);
+            store.Load(ms, password.ToCharArray());
+            return true;
+        }
+        catch (Exception) { return false; }
     }
 
     private static byte[] Jks(string password)
@@ -96,7 +108,22 @@ public class KeystorePasswordPrecedenceTests
         }
 
         public List<string> Warnings => _entries.Where(e => e.Level == LogLevel.Warning).Select(e => e.Message).ToList();
+        public List<string> All => _entries.Select(e => e.Message).ToList();
     }
+
+    /// <summary>Routes the fake client's secret operations, and so its AUDIT records, through <paramref name="audit"/>.</summary>
+    private static void UseAuditLogger(MockedKubeClient kube, ILogger audit)
+    {
+        var k8s = (k8s.IKubernetes)typeof(Keyfactor.Extensions.Orchestrator.K8S.Clients.KubeCertificateManagerClient)
+            .GetProperty("Client", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(kube.Client)!;
+        typeof(Keyfactor.Extensions.Orchestrator.K8S.Clients.KubeCertificateManagerClient)
+            .GetField("_secretOperations", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .SetValue(kube.Client, new Keyfactor.Extensions.Orchestrator.K8S.Clients.SecretOperations(k8s, null, audit));
+    }
+
+    private static List<string> FallbackRecords(CapturingLogger audit) =>
+        audit.All.Where(m => m.StartsWith("AUDIT store_password_fallback:", StringComparison.Ordinal)).ToList();
 
     private static MockedKubeClient Cluster(Dictionary<string, byte[]> keystoreSecretData, params V1Secret[] others)
     {
@@ -284,6 +311,61 @@ public class KeystorePasswordPrecedenceTests
         Assert.True(SecretHandlerBase.IsWrongStorePassword(new IOException("password incorrect or store tampered with")));
     }
 
+    // ---------------------------------------------------------------- audit trail
+
+    [Fact]
+    public void Fallback_IsOnTheAuditTrail_WithLabelsOnly()
+    {
+        // Command reports these jobs as a plain success, so the AUDIT trail must show the configured source was bypassed.
+        var data = new Dictionary<string, byte[]> { ["keystore.jks"] = Jks(CommandPw), ["password"] = Text(StalePw) };
+        var kube = Cluster(data);
+        var audit = new CapturingLogger();
+        UseAuditLogger(kube, audit);
+
+        Assert.Single(new JksSecretHandler(kube.Client, new Mock<ILogger>().Object, Context(true)).GetInventoryEntries(1));
+
+        var record = Assert.Single(FallbackRecords(audit));
+        Assert.Contains($"StorePath={Ns}/{Name}", record);
+        Assert.Contains("Configured=KeystoreSecret.password", record);
+        Assert.Contains("Used=CommandStorePassword", record);
+        Assert.Contains("Reason=WRONG_PASSWORD", record);
+        Assert.Contains("Outcome=FALLBACK", record);
+        Assert.DoesNotContain(audit.All, m => m.Contains(CommandPw) || m.Contains(StalePw));
+    }
+
+    [Fact]
+    public void MissingStorePasswordPathSecret_IsOnTheAuditTrail()
+    {
+        var data = new Dictionary<string, byte[]> { ["keystore.jks"] = Jks(CommandPw) };
+        var kube = Cluster(data);
+        var audit = new CapturingLogger();
+        UseAuditLogger(kube, audit);
+
+        Assert.Single(new JksSecretHandler(kube.Client, new Mock<ILogger>().Object, Context(true, $"{Ns}/missing"))
+            .GetInventoryEntries(1));
+
+        var record = Assert.Single(FallbackRecords(audit));
+        Assert.Contains($"Configured=StorePasswordPath({Ns}/missing).password", record);
+        Assert.Contains("Used=CommandStorePassword", record);
+        Assert.Contains("Reason=PASSWORD_SECRET_NOT_FOUND", record);
+        Assert.DoesNotContain(audit.All, m => m.Contains(CommandPw));
+    }
+
+    [Fact]
+    public void ConfiguredSourceOpens_NoFallbackRecord()
+    {
+        var data = new Dictionary<string, byte[]> { ["keystore.p12"] = P12(SecretPw) };
+        var kube = Cluster(data, PasswordSecret("pw", SecretPw));
+        var audit = new CapturingLogger();
+        UseAuditLogger(kube, audit);
+
+        Assert.Single(new Pkcs12SecretHandler(kube.Client, new Mock<ILogger>().Object, Context(true, $"{Ns}/pw"))
+            .GetInventoryEntries(1));
+
+        Assert.Empty(FallbackRecords(audit));
+        Assert.DoesNotContain(audit.All, m => m.Contains(SecretPw));
+    }
+
     // ---------------------------------------------------------------- management
 
     [Fact]
@@ -319,6 +401,76 @@ public class KeystorePasswordPrecedenceTests
         store.Load(ms, CommandPw.ToCharArray());
         Assert.Empty(store.Aliases.Cast<string>());
         Assert.Single(secret.Data);   // no password field added
+    }
+
+    [Fact]
+    public void Pkcs12_StorePasswordPath_EmptyValue_NewKeystoreUsesTheCommandPassword()
+    {
+        // An empty value in the password secret must never be the password a NEW keystore is written with when
+        // Command supplied one: that would leave the private key unprotected.
+        var kube = Cluster(null, PasswordSecret("pw", ""));
+        var written = CaptureWrites(kube);
+        var log = new CapturingLogger();
+
+        new Pkcs12SecretHandler(kube.Client, log, Context(true, $"{Ns}/pw")).CreateEmptyStore();
+
+        Assert.True(P12OpensWith(written().Data.Values.Single(), CommandPw));
+        Assert.Contains(log.Warnings, w => w.Contains("has an empty 'password' field") &&
+                                          w.Contains("using the store password supplied by Command"));
+    }
+
+    [Fact]
+    public void Pkcs12_StorePasswordPath_EmptyValue_ExistingEmptyPasswordKeystoreStillOpens()
+    {
+        // ...but an existing keystore that really has an empty password keeps opening (the empty value is tried last).
+        var data = new Dictionary<string, byte[]> { ["keystore.p12"] = P12("") };
+
+        Assert.Single(new Pkcs12SecretHandler(Cluster(data, PasswordSecret("pw", "")).Client,
+            new Mock<ILogger>().Object, Context(true, $"{Ns}/pw")).GetInventoryEntries(1));
+    }
+
+    [Fact]
+    public void Warning_SaysSo_WhenCommandSuppliedNoPassword()
+    {
+        var data = new Dictionary<string, byte[]> { ["keystore.p12"] = P12("") };
+        var log = new CapturingLogger();
+        var noField = MockedKubeClientFactory.Secret(Ns, "pw", "Opaque", new Dictionary<string, byte[]> { ["other"] = Text("x") });
+
+        new Pkcs12SecretHandler(Cluster(data, noField).Client, log, Context(true, $"{Ns}/pw", commandPassword: ""))
+            .GetInventoryEntries(1);
+
+        var warning = Assert.Single(log.Warnings);
+        Assert.Contains("has no 'password' field", warning);
+        Assert.Contains("Keyfactor Command supplied no store password either", warning);
+        Assert.DoesNotContain("using the store password supplied by Command", warning);
+    }
+
+    [Fact]
+    public void CertificateDataFieldName_EntriesAreTrimmed()
+    {
+        // "app.jks, keystore-x": the second entry used to keep its leading space and never matched the field.
+        var data = new Dictionary<string, byte[]> { ["keystore-x"] = Jks(CommandPw) };
+
+        var entry = Assert.Single(new JksSecretHandler(Cluster(data).Client, new Mock<ILogger>().Object,
+            Context(false, certificateDataFieldName: "app.jks, keystore-x")).GetInventoryEntries(1));
+        Assert.Equal("keystore-x/mykey", entry.Alias);
+    }
+
+    [Fact]
+    public void Jks_Add_NewField_GetsThePasswordOfTheExistingKeystore()
+    {
+        // The existing keystore.jks opens only with the Command password (stale own field): a new field added to the
+        // same secret must get that password too, not the stale field's.
+        var data = new Dictionary<string, byte[]> { ["keystore.jks"] = Jks(CommandPw), ["password"] = Text(StalePw) };
+        var kube = Cluster(data);
+        var written = CaptureWrites(kube);
+
+        new JksSecretHandler(kube.Client, new Mock<ILogger>().Object, Context(true))
+            .HandleAdd(NewCertificate(), "second.jks/added", false);
+
+        var secret = written();
+        Assert.True(JksOpensWith(secret.Data["second.jks"], CommandPw), "new field must share the existing keystore's password");
+        Assert.True(JksOpensWith(secret.Data["keystore.jks"], CommandPw));
     }
 
     [Fact]

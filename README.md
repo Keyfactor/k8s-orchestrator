@@ -1544,15 +1544,20 @@ the Kubernetes secret.
   2.0.x, keeps opening. These passwords are tried in order:
   1. The configured Kubernetes source. With `StorePasswordPath` set, that is the `PasswordFieldName` field of that
      password secret. With `PasswordIsK8SSecret` set to `true` and no `StorePasswordPath`, it is the `PasswordFieldName`
-     field of this secret. A missing or empty field is skipped with a warning.
+     field of this secret. A missing or empty field is skipped with a warning. An empty value in the `StorePasswordPath`
+     secret is still tried last, so an existing keystore with an empty password keeps opening; a new keystore is
+     never written without a password when Command supplied one.
   2. The store password supplied by Keyfactor Command.
   3. Only when Command supplied no store password and no `StorePasswordPath` is set: the `PasswordFieldName` field of
      this secret, even when `PasswordIsK8SSecret` is not set (as 1.3.0 did).
 
   An existing keystore is opened with the first of these that works, and is saved again with that same password. When
-  it opens only with a later one, a warning names the one that worked; make the two sources agree to remove it. Only a
-  wrong password moves on to the next one: a damaged keystore fails straight away. An empty `PasswordFieldName` means
-  `password`. No job writes a password into any secret.
+  it opens only with a later one, a warning names the one that worked; make the two sources agree to remove it. Each
+  such fallback is also recorded as `AUDIT store_password_fallback` (see "Audit log records"). Only a password failure
+  moves on to the next one. JKS and PKCS12 cannot tell a wrong password from a damaged or tampered keystore, so such a
+  keystore is tried with every candidate and then fails. A new keystore field added to a secret that already holds a
+  keystore gets that keystore's password. An empty `PasswordFieldName` means `password`. No job writes a password into
+  any secret.
 - **Planned change.** A data field is currently read as a keystore when the part of its name after the last `.`
   contains an allowed key. That is looser than discovery, which requires the name to equal an allowed key or end
   with `.<allowed key>`. A future release will use the discovery rule for inventory and management too. Until then
@@ -1859,15 +1864,20 @@ the Kubernetes secret.
   2.0.x, keeps opening. These passwords are tried in order:
   1. The configured Kubernetes source. With `StorePasswordPath` set, that is the `PasswordFieldName` field of that
      password secret. With `PasswordIsK8SSecret` set to `true` and no `StorePasswordPath`, it is the `PasswordFieldName`
-     field of this secret. A missing or empty field is skipped with a warning.
+     field of this secret. A missing or empty field is skipped with a warning. An empty value in the `StorePasswordPath`
+     secret is still tried last, so an existing keystore with an empty password keeps opening; a new keystore is
+     never written without a password when Command supplied one.
   2. The store password supplied by Keyfactor Command.
   3. Only when Command supplied no store password and no `StorePasswordPath` is set: the `PasswordFieldName` field of
      this secret, even when `PasswordIsK8SSecret` is not set (as 1.3.0 did).
 
   An existing keystore is opened with the first of these that works, and is saved again with that same password. When
-  it opens only with a later one, a warning names the one that worked; make the two sources agree to remove it. Only a
-  wrong password moves on to the next one: a damaged keystore fails straight away. An empty `PasswordFieldName` means
-  `password`. No job writes a password into any secret.
+  it opens only with a later one, a warning names the one that worked; make the two sources agree to remove it. Each
+  such fallback is also recorded as `AUDIT store_password_fallback` (see "Audit log records"). Only a password failure
+  moves on to the next one. JKS and PKCS12 cannot tell a wrong password from a damaged or tampered keystore, so such a
+  keystore is tried with every candidate and then fails. A new keystore field added to a secret that already holds a
+  keystore gets that keystore's password. An empty `PasswordFieldName` means `password`. No job writes a password into
+  any secret.
 - **Planned change.** A data field is currently read as a keystore when the part of its name after the last `.`
   contains an allowed key. That is looser than discovery, which requires the name to equal an allowed key or end
   with `.<allowed key>`. A future release will use the discovery rule for inventory and management too. Until then
@@ -2420,6 +2430,10 @@ Secret access is logged at `Information` level as single-line `AUDIT` records, a
 - `AUDIT secret_read: SecretName=... Namespace=... Found=... JobHistoryId=... Outcome=...`, `AUDIT secret_write: Operation=CREATE|UPDATE SecretName=... Namespace=... JobHistoryId=... Outcome=...` and `AUDIT secret_delete: SecretName=... Namespace=... JobHistoryId=... Outcome=...` for each secret read, written or deleted, for every store type (including the `K8SJKS`/`K8SPKCS12` keystore secret and a buddy password secret).
 - `AUDIT secret_list: Namespace=... Count=... JobHistoryId=... Outcome=...` for each list call on a namespace's secrets (`K8SCluster`/`K8SNS` inventory and discovery). A list returns the data of every secret in the namespace, so it is recorded like a read.
 - `K8SCluster`/`K8SNS` inventory also writes one `AUDIT secret_read: ... Source=LIST ...` record for each secret it inventories from a list response.
+- `AUDIT store_password_fallback: StorePath=... Namespace=... SecretName=... Configured=... Used=... Reason=... JobHistoryId=... Outcome=FALLBACK` is written when a `K8SJKS`/`K8SPKCS12` keystore is opened, or written, with a password other than the configured one.
+  - `Reason` is one of: `WRONG_PASSWORD` (the configured password did not open the keystore), `PASSWORD_SECRET_NOT_FOUND`, `PASSWORD_FIELD_MISSING` or `PASSWORD_FIELD_EMPTY`.
+  - `Configured` and `Used` are source labels, never a password: `StorePasswordPath(<namespace>/<name>).<field>`, `KeystoreSecret.<field>` or `CommandStorePassword`.
+  - The job still reports success to Command, so this record is the trace that, for example, a rotated password source did not take effect.
 - `AUDIT discovery_scope: JobHistoryId=... Namespaces=... Ignored=...` once a discovery job has resolved which namespaces to search, before any secret is listed (a job that fails before that, e.g. on invalid settings, has only its `store_access` records), because the `store_access` record of a discovery job carries the default namespace rather than the namespaces searched.
 
 Records are written after the Kubernetes API call returns. `Outcome` is `SUCCESS`, `NOT_FOUND` (a read of a secret that does not exist), or `FAILED:<HTTP status>` / `FAILED:<error type>` for a call that failed, so a denied or failed attempt is recorded and never looks like a completed change. A create, update or delete (`secret_write`, `secret_delete`) also writes a record with `Outcome=STARTED` immediately before the call, so a change that reached the cluster is on record even if the orchestrator stops before the outcome record is written. A `STARTED` record with no outcome record after it for the same job means the result of that change is unknown. A call that is retried after a connection error leaves one record per attempt. Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.
