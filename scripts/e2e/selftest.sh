@@ -70,6 +70,8 @@ case ${MOCK_CURL:-down} in
               *"/TrustBundles"*) printf '{"Message":"Forbidden"}' > "$out"; printf '403' ;;
               *) printf '[]' > "$out"; printf '200' ;;
             esac ;;
+  # Command's store types are the file MOCK_ST
+  stypes)   case $url in *CertificateStoreTypes*) cp "$MOCK_ST" "$out" ;; *) printf '[]' > "$out" ;; esac; printf '200' ;;
 esac
 EOF
 cat > "$T/bin/kubectl" <<'EOF'
@@ -142,6 +144,29 @@ expect_cleanup_fails "cluster unreachable"                   empty  down
 run_cleanup empty ok
 if [ "$RC" -eq 0 ] && grep -q 'cleanup verified' "$T/out"; then ok "positive control: an empty, reachable lab ends in 'verified' (exit 0)"
 else fail "positive control: expected 'verified' and exit 0 (exit $RC)"; tail -5 "$T/out"; fi
+
+# ---- store types ---------------------------------------------------------------
+# store_types_check: Command's store types must define every property of integration-manifest.json
+MF=$HERE/../../integration-manifest.json
+export MOCK_ST=$T/stypes.json
+jq '[.about.orchestrator.store_types[] | {ShortName, Properties: ([.Properties[] | {Name}] + [{Name:"ServerUseSsl"}])}]' "$MF" > "$T/stypes-ok.json"
+jq 'map(if .ShortName == "K8SJKS" then .Properties |= map(select(.Name != "PasswordIsK8SSecret")) else . end)' "$T/stypes-ok.json" > "$T/stypes-gap.json"
+st_check() { # MODE-FILE [env...] -> output in $T/st.out, status in $RC
+  local f=$1; shift
+  cp "$f" "$MOCK_ST"
+  ( export MOCK_CURL=stypes "$@"; PHASE=selftest; . "$HERE/lib.sh"; e2e_init --prefix "$P" --workdir "$T/wst"; store_types_check ) > "$T/st.out" 2>&1
+  RC=$?
+  rm -rf "$T/wst"
+}
+st_check "$T/stypes-ok.json"
+if [ "$RC" -eq 0 ] && grep -q 'store types match' "$T/st.out"; then ok "store types that define every manifest property pass the check (extra properties allowed)"
+else fail "store types matching the manifest must pass (exit $RC)"; tail -3 "$T/st.out" | sed 's/^/        /'; fi
+st_check "$T/stypes-gap.json"
+if [ "$RC" -ne 0 ] && grep -q 'K8SJKS.PasswordIsK8SSecret' "$T/st.out"; then ok "a store type missing a manifest property fails the check and names it (K8SJKS.PasswordIsK8SSecret)"
+else fail "a missing manifest property must fail the check and be named (exit $RC)"; tail -3 "$T/st.out" | sed 's/^/        /'; fi
+st_check "$T/stypes-gap.json" E2E_STORE_TYPE_CHECK=warn
+if [ "$RC" -eq 0 ] && grep -q 'K8SJKS.PasswordIsK8SSecret' "$T/st.out"; then ok "E2E_STORE_TYPE_CHECK=warn reports the gap and goes on"
+else fail "E2E_STORE_TYPE_CHECK=warn must report and not fail (exit $RC)"; fi
 
 # ---- scratch dir ---------------------------------------------------------------
 # a child phase (cleanup.sh -> stage-extension.sh) must not remove its parent's scratch space
@@ -349,7 +374,7 @@ fi
 
 # ---- dry run -------------------------------------------------------------------
 : > "$MOCK_LOG"
-for s in fixtures discovery inventory management rbac baseline cleanup; do
+for s in fixtures discovery inventory management passwords rbac baseline cleanup; do
   "$HERE/$s.sh" --dry-run --prefix "$P" > /dev/null 2>&1 || fail "dry-run of $s.sh exited non-zero"
 done
 "$HERE/run-all.sh" --dry-run --prefix "$P" > /dev/null 2>&1 || fail "dry-run of run-all.sh exited non-zero"

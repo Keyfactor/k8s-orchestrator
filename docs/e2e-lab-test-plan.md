@@ -276,6 +276,31 @@ not part of the contract.
 `<m>` is the namespace `<p>-m`. The management sequence is single-shot: it refuses to start if `<p>-m` already holds
 secrets.
 
+### 7.1 Keystore password modes (P)
+
+`passwords.sh` runs after the management cases, in its own namespace `<p>-pw` and client machine `<p>-pw`. Each case:
+1. prepares a keystore secret holding leaf1 (and, for P2, a separate password secret);
+2. creates one store over it, whose first inventory runs right away;
+3. Adds leaf3 with its key;
+4. reads the secret back with `keytool`.
+
+The stores run one at a time (see "Known limits" in the README: several jobs that complete together can leave a job
+stuck in Command's queue). The Command store password is the run's keystore password.
+
+| ID | Store | Prepared secret | Expected |
+|---|---|---|---|
+| P1a/P1c | K8SJKS / K8SPKCS12, `PasswordIsK8SSecret=true`, `PasswordFieldName=password` | keystore protected by X, field `password` = X | inventory Success: `<field>/leaf1` with key |
+| P1b/P1d | (same) | | Add Success; the keystore opens with X and holds leaf1, leaf3; the secret has the same fields; `password` unchanged |
+| P2a/P2c | (as P1) + `StorePasswordPath=<p>-pw/<name>-pw` | keystore protected by X; separate secret, field `password` = X | inventory Success |
+| P2b/P2d | (same) | | Add Success; opens with X; password secret unchanged |
+| P3a/P3c | (as P1) | keystore protected by the **Command** password; field `password` = a stale value | inventory Success: the stale field fails, the Command password opens it, as on 1.3.0 and 2.0.1 |
+| P3b/P3d | (same) | | Add Success; still opens with the Command password; the stale field is left alone |
+| P4a/P4c | (as P2), the password secret **does not exist** | keystore protected by the Command password | inventory Success (1.3.0 never read that secret when Command had a password) |
+| P4b/P4d | (same) | | Add Success; opens with the Command password; the password secret is **not created** |
+
+No case may lead to a password being written: the secret's fields and the password values are compared before and
+after the Add. The cases are SKIPped when Command's K8SJKS/K8SPKCS12 store types lack the three password properties.
+
 ## 8. Known issues (K cases)
 
 These are real deviations found during the PR #103 run. They pre-date the PR and are tracked as GitHub issues. Each is
@@ -493,5 +518,6 @@ the PR #103 build staged), not the whole suite.
 | D17a-d, D18, D19 | `rbac.sh` |
 | I1-I13 (I9a/b, I10a-d) | `inventory.sh` |
 | M1-M24 and sub-IDs, K105-K108 (K107b) | `management.sh` |
+| P1-P4 (a-d) | `passwords.sh` |
 | B1-B5 | `baseline.sh` |
 | (K108 log source, optional) | `uo-log-loki.sh` |

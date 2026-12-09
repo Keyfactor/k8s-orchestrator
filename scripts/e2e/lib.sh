@@ -74,7 +74,7 @@ e2e_init() {
     die "invalid --prefix '$PREFIX': must match ^e2e[a-z0-9-]{3,40}\$ and not end with '-' (it is used in namespace names and as the only delete scope)"
   fi
   NS_A=$PREFIX-a NS_B=$PREFIX-b NS_C=$PREFIX-c NS_IGN=$PREFIX-ign NS_EMPTY=$PREFIX-empty
-  NS_M=$PREFIX-m NS_RBAC=$PREFIX-rbac NS_ALL=all
+  NS_M=$PREFIX-m NS_RBAC=$PREFIX-rbac NS_PW=$PREFIX-pw NS_ALL=all
   FIXTURE_NS_RE="^(${PREFIX}-(a|b|c|ign|empty)|all)\$"
   LBL_KEY=e2e-suite LBL_VAL=$PREFIX
   CSR_NAME=$PREFIX-csr1
@@ -930,6 +930,55 @@ command_major() {
   m=${v%%.*}
   case $m in ''|*[!0-9]*) return 1 ;; esac
   printf '%s' "$m"
+}
+
+# ------------------------------------------------------------ store types ---
+# The store types this extension defines, from the repository's integration-manifest.json. A lab whose store
+# types were created from another source can lack properties: both kfclab labs had K8SJKS/K8SPKCS12 without
+# PasswordIsK8SSecret, PasswordFieldName and StorePasswordPath, so Command refused every store that set them and
+# the password modes had never run through Command.
+E2E_MANIFEST=${E2E_MANIFEST:-$E2E_DIR/../../integration-manifest.json}
+
+# command_store_types : Command's store types (JSON array), cached for the process. Non-zero when unreadable.
+_ST_CACHE=""
+command_store_types() {
+  if [ -z "$_ST_CACHE" ]; then
+    _ST_CACHE=$(api GET /CertificateStoreTypes) || { _ST_CACHE=""; return 1; }
+    printf '%s' "$_ST_CACHE" | jq -e 'type == "array"' >/dev/null 2>&1 || { _ST_CACHE=""; return 1; }
+  fi
+  printf '%s' "$_ST_CACHE"
+}
+
+# store_type_missing_props SHORTNAME PROP... : the PROPs Command's store type does not define, one per line
+# (all of them when the store type itself is missing). Non-zero when Command cannot be asked.
+store_type_missing_props() {
+  local st=$1 j; shift
+  j=$(command_store_types) || return 1
+  printf '%s' "$j" | jq -r --arg s "$st" --args '
+    ([.[] | select(.ShortName == $s) | .Properties[]?.Name]) as $have
+    | $ARGS.positional[] | select(. as $p | $have | index($p) | not) | "\($s).\(.)"' "$@"
+}
+
+# store_types_check : every K8S store type of integration-manifest.json exists in Command with all of the
+# manifest's properties (Command may define more, e.g. ServerUseSsl). Prints what is missing; non-zero when
+# anything is missing or Command cannot be asked. E2E_STORE_TYPE_CHECK=warn makes a mismatch a warning.
+store_types_check() {
+  local missing="" st props
+  if dry; then dsay "compare Command's K8S store types with $E2E_MANIFEST (every manifest property must exist)"; return 0; fi
+  [ -s "$E2E_MANIFEST" ] || { warn "integration-manifest.json not found at $E2E_MANIFEST (set E2E_MANIFEST)"; return 1; }
+  for st in $(jq -r '.about.orchestrator.store_types[].ShortName' "$E2E_MANIFEST"); do
+    # shellcheck disable=SC2046
+    props=$(store_type_missing_props "$st" $(jq -r --arg s "$st" '.about.orchestrator.store_types[] | select(.ShortName == $s) | .Properties[].Name' "$E2E_MANIFEST")) \
+      || { warn "could not read the store types from Command: $(api_reason)"; return 1; }
+    [ -n "$props" ] && missing="$missing $props"
+  done
+  if [ -n "$missing" ]; then
+    warn "Command's store types lack properties defined in integration-manifest.json:$(printf ' %s' $missing)"
+    warn "Cases that set them cannot run (Command refuses such stores). Update the store types; Command only allows that while no store uses them (see the README, 'Store types')"
+    [ "${E2E_STORE_TYPE_CHECK:-on}" = warn ] && return 0
+    return 1
+  fi
+  say "store types match integration-manifest.json"
 }
 
 # The suite's trust bundle. Command 26.x builds a certificate's chain (for a management Add with the

@@ -78,6 +78,8 @@ default that is secret or lab-specific. A missing variable stops the run with a 
 | `E2E_TRUST_BUNDLE` | optional | `auto` (default): on Command 26 or later, `management.sh` puts the run's test root into a trust bundle named `<prefix>-test-pki` (cleanup removes it); `always`: do that on older versions too |
 | `E2E_IGNORED_DIRS_MAX` | optional | the longest "Directories to ignore" value Command passes to the orchestrator unchanged (500, measured on Command 26.2.2). D17/D19 are skipped when the cluster's ignore list is longer (see "Known limits") |
 | `E2E_CHAIN_CHECK` | optional | `on` (default): before the management cases, check that Command builds the test chain (leaf, intermediate, root) and stop the phase when it does not; `off`: skip the trust bundle and the check |
+| `E2E_STORE_TYPE_CHECK` | optional | `on` (default): `run-all.sh` stops before creating anything when a Command store type lacks a property that `integration-manifest.json` defines (see "Store types"); `warn`: report it and go on (the cases that need the property are then SKIPped) |
+| `E2E_MANIFEST` | optional | the `integration-manifest.json` the store types are compared with (default: the repository's) |
 | `E2E_STRICT_XPASS` | optional | `true`: a known-issue case that unexpectedly passes fails the run |
 | `E2E_ENV_FILE` | optional | a shell file sourced first; keep it out of git |
 
@@ -122,6 +124,7 @@ Phases (each can be run on its own, in this order):
 | `discovery.sh` | D1-D16 | one Command discovery job per case, compared with the expected store set |
 | `inventory.sh` | I1-I13 | approve discovered stores (plus two hand-made ones), run inventory, compare alias / key flag / thumbprints |
 | `management.sh` | M1-M24, K105-K108 (K107b) | import certs into Command, create stores with CreateIfMissing, drive Add/Remove in waves, verify with kubectl/openssl/keytool |
+| `passwords.sh` | P1-P4 (a-d) | K8SJKS/K8SPKCS12 password modes through Command: own-secret field, StorePasswordPath secret, and the upgrade fallbacks; inventory + Add, keystore checked with keytool |
 | `rbac.sh` | D17-D19 | scoped service account that cannot list secrets in the ignored namespace |
 | `baseline.sh` | B1-B5 | re-run key cases against the previous build and report whether the old behaviour reproduces |
 | `cleanup.sh` | - | restore the extension if needed, delete everything carrying the prefix, verify, remove the work dir. **Fails closed**: when Command or the cluster cannot be asked (no token, HTTP 000, HTTP 4xx/5xx, an answer that is not a list) it exits non-zero without printing "verified"; an empty list only counts when the answer was a successful one |
@@ -147,6 +150,23 @@ One line per case: `PASS|FAIL|XFAIL|XPASS|SKIP|REPRO|NOREPRO  <ID>  <description
 
 Exit codes: `0` ok, `1` at least one unexpected FAIL (or cleanup could not verify), `2` configuration or hard error.
 `run-all.sh` prints a per-case table and totals before it cleans up.
+
+## Store types
+
+`run-all.sh` first compares every K8S store type in Command with the repository's `integration-manifest.json`. Each
+property the manifest defines must exist in Command; Command may define more, such as `ServerUseSsl`. Otherwise the run
+stops before anything is created and lists what is missing. `E2E_STORE_TYPE_CHECK=warn` lets it go on.
+
+- **Why this check exists:** labs created by kfclab had `K8SJKS` and `K8SPKCS12` without `PasswordFieldName`,
+  `PasswordIsK8SSecret` and `StorePasswordPath` (Keyfactor/kfclab#203). Command refused every store that set them, so
+  the password modes had never run through Command.
+- **Fixing it:** Command only lets a store type gain properties while no certificate store or discovery job uses it.
+  1. Save the stores that use the type.
+  2. Delete them.
+  3. Add the missing properties with `PUT /CertificateStoreTypes` (from the manifest).
+  4. Recreate the stores.
+
+  The kind lab was fixed this way on 2026-12-09.
 
 ## Known limits
 

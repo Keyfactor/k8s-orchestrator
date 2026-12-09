@@ -3,7 +3,7 @@
 #
 # run-all.sh - run the whole suite in order and clean up afterwards.
 #
-#   [stage-extension stage]  fixtures  discovery  inventory  management  rbac
+#   [stage-extension stage]  fixtures  discovery  inventory  management  passwords  rbac
 #   [stage-extension restore + baseline]  cleanup
 #
 # Options (besides --prefix / --dry-run / --workdir / --only):
@@ -35,6 +35,9 @@ lab_require_command
 [ "$STAGE" = 1 ] && lab_require_stage
 # the version decides whether management.sh puts the test root into a trust bundle (26+)
 dry || say "Command version: $(command_version || printf 'unknown (could not be read)')"
+# before anything is created: Command's store types must define every property the manifest defines, or the
+# cases that use those properties cannot run (E2E_STORE_TYPE_CHECK=warn lets the run go on regardless)
+store_types_check || die "Command's store types do not match integration-manifest.json (see above); fix them or set E2E_STORE_TYPE_CHECK=warn"
 
 common=(--prefix "$PREFIX")
 [ -n "$WORK_ARG" ] && common+=(--workdir "$WORK_ARG")
@@ -64,6 +67,7 @@ run_phase fixtures   fixtures.sh   "${common[@]}"
 run_phase discovery  discovery.sh  "${common[@]}"
 run_phase inventory  inventory.sh  "${common[@]}"
 run_phase management management.sh "${common[@]}"
+run_phase passwords  passwords.sh  "${common[@]}"
 run_phase rbac       rbac.sh       "${common[@]}"
 if [ "$BASELINE" = 1 ]; then
   run_phase "stage-extension (previous build)" stage-extension.sh restore "${ccommon[@]}"
