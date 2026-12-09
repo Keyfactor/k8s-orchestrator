@@ -12,6 +12,7 @@ using k8s.Models;
 using Keyfactor.Extensions.Orchestrator.K8S.Clients;
 using Keyfactor.Extensions.Orchestrator.K8S.Enums;
 using Keyfactor.Extensions.Orchestrator.K8S.Jobs;
+using Keyfactor.Extensions.Orchestrator.K8S.Utilities;
 using Keyfactor.Orchestrators.Extensions;
 using Microsoft.Extensions.Logging;
 
@@ -133,6 +134,18 @@ public class NamespaceSecretHandler : SecretHandlerBase
 
         try
         {
+            // Create (CreateIfMissing) sends no alias and no certificate. A namespace store is the namespace itself,
+            // so nothing is created: the job succeeds when the namespace exists and fails, naming it, when it does
+            // not. It used to fail with an alias-format error that Command retried indefinitely (GitHub issue #107).
+            if (string.IsNullOrEmpty(alias) && string.IsNullOrEmpty(certObj?.CertPem))
+            {
+                KubeClient.VerifyNamespaceExists(Context.KubeNamespace);
+                Logger.LogInformation(
+                    "Namespace '{Namespace}' exists; a namespace store needs nothing created",
+                    LogEscaping.Escape(Context.KubeNamespace));
+                return VerifiedStoreResult(Context.KubeNamespace);
+            }
+
             // Parse alias to determine target secret: type/name
             var (secretType, secretName) = ParseNamespaceAlias(alias);
 

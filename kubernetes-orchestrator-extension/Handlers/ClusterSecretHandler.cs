@@ -184,6 +184,17 @@ public class ClusterSecretHandler : SecretHandlerBase
 
         try
         {
+            // Create (CreateIfMissing) sends no alias and no certificate. A cluster store is the cluster itself, so
+            // nothing is created: the job succeeds when the cluster answers. It used to fail with an alias-format
+            // error that Command retried indefinitely (GitHub issue #107).
+            if (string.IsNullOrEmpty(alias) && string.IsNullOrEmpty(certObj?.CertPem))
+            {
+                var count = KubeClient.VerifyClusterReachable();
+                Logger.LogInformation(
+                    "The cluster answered ({Count} namespaces); a cluster store needs nothing created", count);
+                return VerifiedStoreResult(null);
+            }
+
             // Parse alias to determine target secret: namespace/secrets/type/name
             var (ns, secretType, secretName) = ParseClusterAlias(alias);
 

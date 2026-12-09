@@ -32,6 +32,9 @@ public class Pkcs12SecretHandler : SecretHandlerBase
     /// </summary>
     private static readonly string[] DefaultAllowedKeys = { "pkcs12", "p12", "pfx", "keystore.p12", "keystore.pfx" };
 
+    /// <summary>Field a new keystore is written to when no <c>CertificateDataFieldName</c> is configured.</summary>
+    private const string DefaultNewFieldName = "keystore.pfx";
+
     /// <inheritdoc />
     public override string[] AllowedKeys => DefaultAllowedKeys;
 
@@ -231,7 +234,7 @@ public class Pkcs12SecretHandler : SecretHandlerBase
             var passwords = ResolvePasswordCandidates(k8sData.Secret);
 
             var (_, certAlias, existingData, existingKeyName) =
-                ParseKeystoreAlias(alias, k8sData.Inventory, "keystore.pfx");
+                ParseKeystoreAlias(alias, k8sData.Inventory, NewKeystoreFieldName(DefaultNewFieldName));
 
             // A new keystore field gets the password of the keystore already in the secret
             if (existingData == null)
@@ -243,16 +246,24 @@ public class Pkcs12SecretHandler : SecretHandlerBase
             // (for certificate-only entries like trusted CA certs)
             byte[] newCertBytes = certObj.Pkcs12 ?? certObj.CertBytes;
 
-            // Use serializer to update the PKCS12 store
+            // Use serializer to update the PKCS12 store. An existing alias is replaced even when overwrite is false,
+            // as in every release since 1.x; that case is only reported (GitHub issue #106).
+            var replacedWithoutOverwrite = false;
             var newPkcs12Bytes = WithStorePassword(passwords, $"PKCS12 keystore field '{LogEscaping.Escape(existingKeyName)}'",
-                pw => serializer.CreateOrUpdatePkcs12(
-                    newCertBytes,
-                    certObj.Password,
-                    certAlias,
-                    existingData,
-                    pw,
-                    remove: false,
-                    includeChain: Context.IncludeCertChain));
+                pw =>
+                {
+                    replacedWithoutOverwrite = !overwrite && existingData != null &&
+                        serializer.DeserializeRemoteCertificateStore(existingData, existingKeyName, pw)
+                            .ContainsAlias(certAlias);
+                    return serializer.CreateOrUpdatePkcs12(
+                        newCertBytes,
+                        certObj.Password,
+                        certAlias,
+                        existingData,
+                        pw,
+                        remove: false,
+                        includeChain: Context.IncludeCertChain);
+                });
 
             // Update the k8sData inventory
             if (k8sData.Inventory == null)
@@ -262,7 +273,10 @@ public class Pkcs12SecretHandler : SecretHandlerBase
             k8sData.Inventory[existingKeyName] = newPkcs12Bytes;
 
             // Persist to Kubernetes
-            return KubeClient.CreateOrUpdatePkcs12Secret(k8sData, Context.KubeSecretName, Context.KubeNamespace);
+            var written = KubeClient.CreateOrUpdatePkcs12Secret(k8sData, Context.KubeSecretName, Context.KubeNamespace);
+            if (replacedWithoutOverwrite && written != null)
+                ReportAliasReplacedWithoutOverwrite("PKCS12", existingKeyName, certAlias);
+            return written;
         }
         finally
         {
@@ -292,7 +306,7 @@ public class Pkcs12SecretHandler : SecretHandlerBase
             var passwords = ResolvePasswordCandidates(k8sData.Secret);
 
             var (_, certAlias, existingData, existingKeyName) =
-                ParseKeystoreAlias(alias, k8sData.Inventory, "keystore.pfx");
+                ParseKeystoreAlias(alias, k8sData.Inventory, NewKeystoreFieldName(DefaultNewFieldName));
 
             if (existingData == null)
             {
@@ -343,7 +357,8 @@ public class Pkcs12SecretHandler : SecretHandlerBase
                 Secret = null,
                 Inventory = new Dictionary<string, byte[]>
                 {
-                    { "keystore.pfx", pkcs12Bytes }
+                    // The configured CertificateDataFieldName, not always keystore.pfx (GitHub issue #105)
+                    { NewKeystoreFieldName(DefaultNewFieldName), pkcs12Bytes }
                 }
             };
 

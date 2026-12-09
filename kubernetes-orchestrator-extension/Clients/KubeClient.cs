@@ -50,7 +50,6 @@ public class KubeCertificateManagerClient
 {
     private readonly ILogger _logger;
     private readonly KubeconfigParser _kubeconfigParser;
-    private readonly PasswordResolver _passwordResolver;
     private readonly CertificateOperations _certificateOperations;
     private SecretOperations _secretOperations;
 
@@ -82,7 +81,6 @@ public class KubeCertificateManagerClient
     {
         _logger = LogHandler.GetClassLogger(MethodBase.GetCurrentMethod()?.DeclaringType);
         _kubeconfigParser = new KubeconfigParser(_logger);
-        _passwordResolver = new PasswordResolver(_logger);
         _certificateOperations = new CertificateOperations(_logger);
         _logger.MethodEntry(LogLevel.Debug);
         _logger.LogTrace("Kubeconfig: {Kubeconfig}", LoggingUtilities.RedactKubeconfig(kubeconfig));
@@ -91,15 +89,25 @@ public class KubeCertificateManagerClient
         Client = GetKubeClient(kubeconfig);
         _secretOperations = new SecretOperations(Client, _logger);
         ConfigJson = kubeconfig;
-        try
+        if (string.IsNullOrWhiteSpace(kubeconfig))
         {
-            ConfigObj = _kubeconfigParser.Parse(kubeconfig, !useSSL); // invert useSSL to skip TLS verification
-            _logger.LogDebug("Successfully parsed kubeconfig for cluster: {ClusterName}", ConfigObj.CurrentContext ?? "unknown");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning("Failed to parse kubeconfig, using empty configuration: {Message}", ex.Message);
+            // No kubeconfig is the supported in-cluster mode (GetKubeClient above logs which identity it uses), not a
+            // parse failure, so it is not logged as an Error/Warning on every job (GitHub issue #108).
+            _logger.LogDebug("No kubeconfig supplied; no kubeconfig details to parse");
             ConfigObj = new K8SConfiguration();
+        }
+        else
+        {
+            try
+            {
+                ConfigObj = _kubeconfigParser.Parse(kubeconfig, !useSSL); // invert useSSL to skip TLS verification
+                _logger.LogDebug("Successfully parsed kubeconfig for cluster: {ClusterName}", ConfigObj.CurrentContext ?? "unknown");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning("Failed to parse kubeconfig, using empty configuration: {Message}", ex.Message);
+                ConfigObj = new K8SConfiguration();
+            }
         }
         _logger.MethodExit(LogLevel.Debug);
     }
@@ -349,31 +357,6 @@ public class KubeCertificateManagerClient
             secretName, passwordNamespace);
         _logger.MethodExit();
         return passwordSecretResponse;
-    }
-
-    public V1Secret CreateOrUpdateBuddyPass(string secretName, string passwordFieldName, string passwordSecretPath,
-        string password)
-    {
-        if (string.IsNullOrEmpty(passwordFieldName)) passwordFieldName = "password";
-        var (passwordNamespace, passwordSecretName) = ParsePasswordSecretPath(passwordSecretPath);
-        _logger.LogDebug("Creating/updating buddy secret {SecretName} in namespace {Namespace}",
-            passwordSecretName, passwordNamespace);
-
-        var passwordSecretData = new V1Secret
-        {
-            Metadata = new V1ObjectMeta
-            {
-                Name = passwordSecretName,
-                NamespaceProperty = passwordNamespace
-            },
-            Data = new Dictionary<string, byte[]>
-            {
-                { passwordFieldName, Encoding.UTF8.GetBytes(password) }
-            }
-        };
-
-        // Use SecretOperations for upsert
-        return _secretOperations.CreateOrUpdateSecret(passwordSecretData, passwordNamespace);
     }
 
     private V1Secret UpdateOpaqueSecret(string secretName, string namespaceName, V1Secret existingSecret,
@@ -806,6 +789,33 @@ public class KubeCertificateManagerClient
         _logger.LogDebug("Requested namespace (literal match): '{Requested}'; cluster has {Count} namespaces",
             namespaceName, namespaces.Count);
 
+        return EnumerateInventorySecretsIn(MatchNamespaceOrThrow(namespaces, namespaceName), clusterName);
+    }
+
+    /// <summary>
+    /// Checks that a K8SNS store's namespace exists, with the same literal match K8SNS inventory uses. Used by a
+    /// Management Create (CreateIfMissing) job, which creates nothing for a namespace store (GitHub issue #107).
+    /// </summary>
+    /// <exception cref="StoreNotFoundException">The namespace does not exist.</exception>
+    public void VerifyNamespaceExists(string namespaceName)
+    {
+        var clusterName = SanitizeClusterName(GetClusterName() ?? GetHost());
+        MatchNamespaceOrThrow(FetchNamespaces(clusterName).ToList(), namespaceName);
+    }
+
+    /// <summary>
+    /// Checks that the cluster answers by listing its namespaces, as K8SCluster inventory does first. Used by a
+    /// Management Create (CreateIfMissing) job, which creates nothing for a cluster store (GitHub issue #107).
+    /// </summary>
+    /// <returns>The number of namespaces listed.</returns>
+    public int VerifyClusterReachable()
+    {
+        var clusterName = SanitizeClusterName(GetClusterName() ?? GetHost());
+        return FetchNamespaces(clusterName).Count();
+    }
+
+    private List<V1Namespace> MatchNamespaceOrThrow(List<V1Namespace> namespaces, string namespaceName)
+    {
         var matched = FilterNamespaces(namespaces, new[] { namespaceName }, allKeywordIsWildcard: false).ToList();
         if (matched.Count == 0)
         {
@@ -817,7 +827,7 @@ public class KubeCertificateManagerClient
                 $"Kubernetes namespace '{LogEscaping.Escape(namespaceName)}' does not exist in the cluster.");
         }
 
-        return EnumerateInventorySecretsIn(matched, clusterName);
+        return matched;
     }
 
     private IEnumerable<DiscoveredSecret> EnumerateInventorySecretsIn(
@@ -1271,12 +1281,32 @@ public class KubeCertificateManagerClient
 
     /// <summary>
     /// True when <paramref name="fieldName"/> is a keystore field under the rule discovery uses: it equals an allowed
-    /// key or ends with <c>.&lt;allowed key&gt;</c>, ignoring case. Inventory and management still select keystore
-    /// fields with the older, looser rule (the part after the last dot CONTAINS an allowed key), so a field such as
-    /// <c>keystore-jks</c> or <c>jks-checksum</c> is selected although this returns false for it.
+    /// key or ends with <c>.&lt;allowed key&gt;</c>, ignoring case. Inventory and management also accept the older,
+    /// looser rule (see <see cref="IsSelectedKeystoreField"/>), so a field such as <c>keystore-jks</c> or
+    /// <c>jks-checksum</c> is selected although this returns false for it.
     /// </summary>
     internal static bool IsKeystoreFieldByExtension(string fieldName, IEnumerable<string> allowedKeys) =>
         allowedKeys != null && IsAllowedDataKey(fieldName, allowedKeys.ToArray(), OpaqueKeyMatch.Suffix);
+
+    /// <summary>
+    /// True when inventory and management read <paramref name="fieldName"/> as a keystore field. Two rules, either
+    /// one is enough:
+    /// <list type="bullet">
+    ///   <item>the discovery rule (<see cref="IsKeystoreFieldByExtension"/>): the name equals an allowed key or ends
+    ///   with <c>.&lt;allowed key&gt;</c>. This is what selects a configured <c>CertificateDataFieldName</c> that
+    ///   contains a dot, such as <c>app.keystore</c> (GitHub issue #126);</item>
+    ///   <item>the older rule, kept unchanged: the part of the name after the last dot contains an allowed key.</item>
+    /// </list>
+    /// </summary>
+    internal static bool IsSelectedKeystoreField(string fieldName, IEnumerable<string> allowedKeys)
+    {
+        if (string.IsNullOrEmpty(fieldName) || allowedKeys == null) return false;
+        var keys = allowedKeys.ToArray();
+        if (IsKeystoreFieldByExtension(fieldName, keys)) return true;
+
+        var lastPart = fieldName.Contains('.') ? fieldName.Split('.')[^1] : fieldName;
+        return keys.Any(k => !string.IsNullOrEmpty(k) && lastPart.Contains(k, StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>
     /// Warns when a field was selected as a keystore only by the looser substring rule. Selection itself is
@@ -1343,11 +1373,7 @@ public class KubeCertificateManagerClient
                 foreach (var secretFieldName in secret?.Data.Keys)
                 {
                     _logger.LogTrace("secretFieldName: {Name}", secretFieldName);
-                    var sField = secretFieldName;
-                    if (secretFieldName.Contains('.')) sField = secretFieldName.Split(".")[^1];
-                    var isJksField = allowedKeys.Any(allowedKey => sField.Contains(allowedKey, StringComparison.OrdinalIgnoreCase));
-
-                    if (!isJksField) continue;
+                    if (!IsSelectedKeystoreField(secretFieldName, allowedKeys)) continue;
                     if (IsPasswordField(secretFieldName, passwordPath) &&
                         PasswordIsInThisSecret(password, secretName, namespaceName)) continue;
 
@@ -1447,11 +1473,7 @@ public class KubeCertificateManagerClient
             foreach (var secretFieldName in secret?.Data.Keys)
             {
                 _logger.LogTrace("secretFieldName: {FieldName}", secretFieldName);
-                var sField = secretFieldName;
-                if (secretFieldName.Contains('.')) sField = secretFieldName.Split(".")[^1];
-                var isPkcs12Field = allowedKeys.Any(allowedKey => sField.Contains(allowedKey, StringComparison.OrdinalIgnoreCase));
-
-                if (!isPkcs12Field) continue;
+                if (!IsSelectedKeystoreField(secretFieldName, allowedKeys)) continue;
                 if (IsPasswordField(secretFieldName, passwordPath) &&
                     PasswordIsInThisSecret(password, secretName, namespaceName)) continue;
 

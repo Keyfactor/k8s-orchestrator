@@ -1426,6 +1426,9 @@ have specific keys in the Kubernetes secret.
   such secrets (the error details are in the orchestrator log). If the secrets that could be read hold no
   certificates, the job **fails and nothing is submitted** instead, because the secrets that could not be read may be
   the ones holding the store's certificates. The same applies to `K8SNS` inventory.
+- A Management Create job (Command's "create the store if missing") creates nothing, because the store is the cluster
+  itself. It succeeds when the cluster answers (its namespaces can be listed). Before 2.0.2 the job failed with
+  `Invalid cluster alias format: ''`, and Command retried it every few minutes.
 
 ### Storepath Patterns
 - `<cluster_name>`
@@ -1558,17 +1561,28 @@ the Kubernetes secret.
   keystore is tried with every candidate and then fails. A new keystore field added to a secret that already holds a
   keystore gets that keystore's password. An empty `PasswordFieldName` means `password`. No job writes a password into
   any secret.
-- **Planned change.** A data field is currently read as a keystore when the part of its name after the last `.`
-  contains an allowed key. That is looser than discovery, which requires the name to equal an allowed key or end
-  with `.<allowed key>`. A future release will use the discovery rule for inventory and management too. Until then
-  nothing changes, but a field that is read only because of the looser rule is logged with a Warning (`is read as a
-  ... keystore only because its name contains an allowed key`). If that field is a keystore, add its exact name to
-  `CertificateDataFieldName` so it stays in the store's inventory after the change.
+- A data field is read as a keystore when its name equals an allowed key or ends with `.<allowed key>`, ignoring
+  case (the rule discovery uses), or when the part of its name after the last `.` contains an allowed key. The
+  allowed keys are the `CertificateDataFieldName` entries plus the defaults, so a configured name that contains a
+  dot, such as `app.keystore`, is read. Before 2.0.2 such a field was never read.
+- **Planned change.** A future release will drop the second, looser rule and read only fields that match the
+  discovery rule. Until then nothing changes, but a field that is read only because of the looser rule is logged
+  with a Warning (`is read as a ... keystore only because its name contains an allowed key`). If that field is a
+  keystore, add its exact name to `CertificateDataFieldName` so it stays in the store's inventory after the change.
 - When `StorePasswordPath` is set and that password secret does not exist, the store password supplied by Command is
   used and a warning is logged. If Command supplied no store password either, inventory and management jobs fail with
   a message naming the password secret. Nothing is submitted, so Command keeps the store's existing inventory.
 - A Management Add into an existing secret that has no data creates a new keystore in it. Inventory of such a secret
   fails with `secret is empty`.
+- A keystore created by Management (CreateIfMissing, or an Add to a secret that does not exist yet) is written to the
+  first `CertificateDataFieldName` entry that names a field, or to `keystore.jks` when there is none. An entry that is only
+  an extension (`jks`, or anything that starts with `.`) does not name a field, so a store with the default value keeps `keystore.jks`.
+  Before 2.0.2 it was always `keystore.jks`. An alias without a `<field>/` prefix goes to that field when the secret has
+  it, and otherwise to the secret's first keystore field.
+- An Add for an alias that is already in the keystore replaces it, even when the job's Overwrite flag is false, as
+  every release since 1.x did. The job then logs a Warning and writes `AUDIT keystore_alias_replaced` (see "Audit log
+  records"). Select Overwrite in Command to make the replacement explicit. `K8SSecret`, `K8STLSSecr` and `K8SNS`
+  refuse such an Add instead.
 
 ### Storepath Patterns
 - `<namespace_name>/<secret_name>`
@@ -1729,6 +1743,10 @@ have specific keys in the Kubernetes secret.
   remove every certificate of the store, and the secrets that could not be read may be the ones holding them.
 - If the store's namespace does not exist in the cluster, the job reports `Store not found` and submits an empty
   inventory. If the service account may not list secrets in the namespace (HTTP 403), the job fails.
+- A Management Create job (Command's "create the store if missing") creates nothing, because the store is the
+  namespace itself. It succeeds when the namespace exists, and fails with `Store not found: Kubernetes namespace
+  '<name>' does not exist in the cluster` when it does not. The orchestrator never creates a namespace. Before 2.0.2
+  the job failed with `Invalid namespace alias format: ''`, and Command retried it every few minutes.
 
 ### Storepath Patterns
 
@@ -1878,17 +1896,28 @@ the Kubernetes secret.
   keystore is tried with every candidate and then fails. A new keystore field added to a secret that already holds a
   keystore gets that keystore's password. An empty `PasswordFieldName` means `password`. No job writes a password into
   any secret.
-- **Planned change.** A data field is currently read as a keystore when the part of its name after the last `.`
-  contains an allowed key. That is looser than discovery, which requires the name to equal an allowed key or end
-  with `.<allowed key>`. A future release will use the discovery rule for inventory and management too. Until then
-  nothing changes, but a field that is read only because of the looser rule is logged with a Warning (`is read as a
-  ... keystore only because its name contains an allowed key`). If that field is a keystore, add its exact name to
-  `CertificateDataFieldName` so it stays in the store's inventory after the change.
+- A data field is read as a keystore when its name equals an allowed key or ends with `.<allowed key>`, ignoring
+  case (the rule discovery uses), or when the part of its name after the last `.` contains an allowed key. The
+  allowed keys are the `CertificateDataFieldName` entries plus the defaults, so a configured name that contains a
+  dot, such as `app.keystore`, is read. Before 2.0.2 such a field was never read.
+- **Planned change.** A future release will drop the second, looser rule and read only fields that match the
+  discovery rule. Until then nothing changes, but a field that is read only because of the looser rule is logged
+  with a Warning (`is read as a ... keystore only because its name contains an allowed key`). If that field is a
+  keystore, add its exact name to `CertificateDataFieldName` so it stays in the store's inventory after the change.
 - When `StorePasswordPath` is set and that password secret does not exist, the store password supplied by Command is
   used and a warning is logged. If Command supplied no store password either, inventory and management jobs fail with
   a message naming the password secret. Nothing is submitted, so Command keeps the store's existing inventory.
 - A Management Add into an existing secret that has no data creates a new keystore in it. Inventory of such a secret
   fails with `secret is empty`.
+- A keystore created by Management (CreateIfMissing, or an Add to a secret that does not exist yet) is written to the
+  first `CertificateDataFieldName` entry that names a field, or to `keystore.pfx` when there is none. An entry that is only
+  an extension (`pfx`, `p12`, `pkcs12`, or anything that starts with `.`, such as the store type default `.p12`) does not name a field, so a store with the default value keeps `keystore.pfx`.
+  Before 2.0.2 it was always `keystore.pfx`. An alias without a `<field>/` prefix goes to that field when the secret has
+  it, and otherwise to the secret's first keystore field.
+- An Add for an alias that is already in the keystore replaces it, even when the job's Overwrite flag is false, as
+  every release since 1.x did. The job then logs a Warning and writes `AUDIT keystore_alias_replaced` (see "Audit log
+  records"). Select Overwrite in Command to make the replacement explicit. `K8SSecret`, `K8STLSSecr` and `K8SNS`
+  refuse such an Add instead.
 
 ### Storepath Patterns
 
@@ -2434,6 +2463,7 @@ Secret access is logged at `Information` level as single-line `AUDIT` records, a
   - `Reason` is one of: `WRONG_PASSWORD` (the configured password did not open the keystore), `PASSWORD_SECRET_NOT_FOUND`, `PASSWORD_FIELD_MISSING` or `PASSWORD_FIELD_EMPTY`.
   - `Configured` and `Used` are source labels, never a password: `StorePasswordPath(<namespace>/<name>).<field>`, `KeystoreSecret.<field>` or `CommandStorePassword`.
   - The job still reports success to Command, so this record is the trace that, for example, a rotated password source did not take effect.
+- `AUDIT keystore_alias_replaced: StorePath=... Namespace=... SecretName=... Field=... Alias=... Overwrite=false JobHistoryId=... Outcome=REPLACED` is written when a `K8SJKS`/`K8SPKCS12` Add replaced an alias that was already in the keystore although the job's Overwrite flag was false. The job reports success; the record shows that a certificate was replaced without Overwrite being selected.
 - `AUDIT discovery_scope: JobHistoryId=... Namespaces=... Ignored=...` once a discovery job has resolved which namespaces to search, before any secret is listed (a job that fails before that, e.g. on invalid settings, has only its `store_access` records), because the `store_access` record of a discovery job carries the default namespace rather than the namespaces searched.
 
 Records are written after the Kubernetes API call returns. `Outcome` is `SUCCESS`, `NOT_FOUND` (a read of a secret that does not exist), or `FAILED:<HTTP status>` / `FAILED:<error type>` for a call that failed, so a denied or failed attempt is recorded and never looks like a completed change. A create, update or delete (`secret_write`, `secret_delete`) also writes a record with `Outcome=STARTED` immediately before the call, so a change that reached the cluster is on record even if the orchestrator stops before the outcome record is written. A `STARTED` record with no outcome record after it for the same job means the result of that change is unknown. A call that is retried after a connection error leaves one record per attempt. Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.

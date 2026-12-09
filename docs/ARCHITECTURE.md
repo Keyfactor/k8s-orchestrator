@@ -175,7 +175,6 @@ Services/
 ├── CertificateChainExtractor.cs   # Extracts certs from secret data fields
 ├── JobCertificateParser.cs        # Certificate format detection and extraction from job configs
 ├── KeystoreOperations.cs          # JKS/PKCS12 keystore manipulation
-├── PasswordResolver.cs            # PAM-aware password resolution
 ├── StoreConfigurationParser.cs    # Parses store property JSON
 └── StorePathResolver.cs           # Parses store paths (namespace/secret)
 ```
@@ -487,16 +486,19 @@ kubernetes-orchestrator-extension/
 
 ### Planned: keystore field selection (K8SJKS / K8SPKCS12)
 
-**Current state (2.0.2).** Inventory and management decide which data fields of a secret are keystores with a
-substring rule: the part of the field name after the last dot *contains* an allowed key (`jks`; `p12`, `pfx`,
-`pkcs12`; plus the store's `CertificateDataFieldName` values). See `GetJksSecret` / `GetPkcs12Secret` in
-`Clients/KubeClient.cs`. Discovery uses a stricter rule (`OpaqueKeyMatch.Suffix`): the field name equals an allowed
-key or ends with `.<allowed key>`. The two disagree for names such as `keystore-jks` (inventoried, not discovered) and
-`jks-checksum` (parsed as a keystore, which fails the job).
+**Current state (2.0.2).** Inventory and management read a data field as a keystore when either rule matches
+(`IsSelectedKeystoreField` in `Clients/KubeClient.cs`), with the allowed keys being the store's
+`CertificateDataFieldName` values plus the defaults (`jks`; `p12`, `pfx`, `pkcs12`, ...):
 
-2.0.2 does not change selection. It only logs a Warning for every field selected by the substring rule that the
-extension rule would not select (`WarnIfSelectedBySubstringOnly`), and never treats the store's own password field
-as a keystore.
+- the rule discovery uses (`OpaqueKeyMatch.Suffix`): the field name equals an allowed key or ends with
+  `.<allowed key>`. 2.0.2 added it, so a configured name that contains a dot, such as `app.keystore`, is read
+  (GitHub issue #126). Before, only the part after the last dot was compared, and such a field was never read;
+- the older substring rule: the part of the field name after the last dot *contains* an allowed key.
+
+The substring rule is what disagrees with discovery, for names such as `keystore-jks` (inventoried, not discovered)
+and `jks-checksum` (parsed as a keystore, which fails the job). 2.0.2 adds only matches and drops none. It logs a
+Warning for every field selected by the substring rule alone (`WarnIfSelectedBySubstringOnly`), and never treats
+the store's own password field as a keystore.
 
 **Why selection was not narrowed in a patch release.** The risk is asymmetric:
 

@@ -123,7 +123,7 @@ Phases (each can be run on its own, in this order):
 | `fixtures.sh` | - | test PKI, namespaces, secrets, one issued CSR. Idempotent. Needs only `E2E_KUBE_CONTEXT` |
 | `discovery.sh` | D1-D16 | one Command discovery job per case, compared with the expected store set |
 | `inventory.sh` | I1-I13 | approve discovered stores (plus two hand-made ones), run inventory, compare alias / key flag / thumbprints |
-| `management.sh` | M1-M24, K105-K108 (K107b) | import certs into Command, create stores with CreateIfMissing, drive Add/Remove in waves, verify with kubectl/openssl/keytool |
+| `management.sh` | M1-M24, K105-K108 (K106c, K107b) | import certs into Command, create stores with CreateIfMissing, drive Add/Remove in waves, verify with kubectl/openssl/keytool |
 | `passwords.sh` | P1-P4 (a-d) | K8SJKS/K8SPKCS12 password modes through Command: own-secret field, StorePasswordPath secret, and the upgrade fallbacks; inventory + Add, keystore checked with keytool |
 | `rbac.sh` | D17-D19 | scoped service account that cannot list secrets in the ignored namespace |
 | `baseline.sh` | B1-B5 | re-run key cases against the previous build and report whether the old behaviour reproduces |
@@ -143,7 +143,7 @@ One line per case: `PASS|FAIL|XFAIL|XPASS|SKIP|REPRO|NOREPRO  <ID>  <description
 | Status | Meaning | Fails the run? |
 |---|---|---|
 | PASS / FAIL | case behaved / did not behave as the plan says | FAIL: yes (exit 1) |
-| XFAIL | known issue (`K...` cases, tagged with the GitHub issue) still present, as expected | no |
+| XFAIL | known issue (a case tagged with its GitHub issue) still present, as expected. The K105-K108 cases started this way; their issues are fixed in 2.0.2 and they are plain PASS/FAIL cases now | no |
 | XPASS | a known-issue case now passes: the issue looks fixed. Printed loudly; remove the tag | only with `E2E_STRICT_XPASS=true` |
 | SKIP | cannot run here (reason printed), e.g. K8SCluster has no Discovery capability | no |
 | REPRO / NOREPRO | baseline only: the old build did / did not show the old bug | NOREPRO only with `--require-repro` |

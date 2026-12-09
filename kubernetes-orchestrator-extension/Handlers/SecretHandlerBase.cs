@@ -178,6 +178,29 @@ public abstract class SecretHandlerBase : ISecretHandler
             KubeClient.AuditJobHistoryId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "NONE");
 
     /// <summary>
+    /// Reports that a Management Add replaced an alias that already existed in a JKS/PKCS12 keystore although Command
+    /// sent <c>Overwrite=false</c>. Every release since 1.x replaces the alias in that case, and 2.0.2 keeps doing so
+    /// (GitHub issue #106); this Warning and the AUDIT record make the replacement visible. Call only after the secret
+    /// was written.
+    /// </summary>
+    protected void ReportAliasReplacedWithoutOverwrite(string storeKind, string field, string alias)
+    {
+        Logger.LogWarning(
+            "Alias '{Alias}' already existed in {StoreKind} keystore field '{Field}' of '{Namespace}/{SecretName}' and " +
+            "was replaced, although the job's Overwrite flag is false. Keystore stores have always replaced an " +
+            "existing alias; select Overwrite in Command to make that explicit",
+            LogEscaping.Escape(alias), storeKind, LogEscaping.Escape(field), LogEscaping.Escape(Context.KubeNamespace),
+            LogEscaping.Escape(Context.KubeSecretName));
+        KubeClient.AuditLogger.LogInformation(
+            "AUDIT keystore_alias_replaced: StorePath={StorePath} Namespace={Namespace} SecretName={SecretName} " +
+            "Field={Field} Alias={Alias} Overwrite=false JobHistoryId={JobHistoryId} Outcome=REPLACED",
+            LogEscaping.EscapeUnquoted(Context.StorePath), LogEscaping.EscapeUnquoted(Context.KubeNamespace),
+            LogEscaping.EscapeUnquoted(Context.KubeSecretName), LogEscaping.EscapeUnquoted(field),
+            LogEscaping.EscapeUnquoted(alias),
+            KubeClient.AuditJobHistoryId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "NONE");
+    }
+
+    /// <summary>
     /// The store passwords to try, in order. The rule is that a keystore that opened on 1.3.0 or on 2.0.x keeps opening:
     /// <list type="number">
     /// <item>The configured Kubernetes source: the <c>PasswordFieldName</c> field of the secret named by
@@ -431,6 +454,14 @@ public abstract class SecretHandlerBase : ISecretHandler
         }
     }
 
+    /// <summary>
+    /// What a K8SNS or K8SCluster Create (CreateIfMissing) job returns once the namespace or cluster has been checked.
+    /// No secret is written for these stores, but <c>ManagementBase</c> treats a null result as a failed Kubernetes
+    /// write, so the check returns this placeholder instead. It is never sent to the cluster.
+    /// </summary>
+    protected static V1Secret VerifiedStoreResult(string namespaceName) =>
+        new() { Metadata = new V1ObjectMeta { NamespaceProperty = namespaceName } };
+
     private V1Secret _prefetchedSecret;
 
     /// <summary>
@@ -620,12 +651,43 @@ public abstract class SecretHandlerBase : ISecretHandler
     }
 
     /// <summary>
+    /// The first <c>CertificateDataFieldName</c> entry (trimmed) that names a field, or null when there is none. A new
+    /// keystore is written to this field, and an alias without a <c>&lt;field&gt;/</c> prefix goes to it when the
+    /// secret already has it (GitHub issue #105).
+    /// <para>
+    /// An entry that is only an extension is not a field name: one that starts with <c>.</c> (the K8SPKCS12 store type
+    /// default is <c>.p12</c>) or that equals one of the store type's default keys without a dot (<c>jks</c>;
+    /// <c>pkcs12</c>, <c>p12</c>, <c>pfx</c>, which is also what an unset property becomes). Such a store keeps the
+    /// default field, so stores configured with the defaults behave as before.
+    /// </para>
+    /// </summary>
+    protected string ConfiguredKeystoreFieldName() =>
+        ConfiguredKeystoreFieldName(Context.CertificateDataFieldName, AllowedKeys);
+
+    internal static string ConfiguredKeystoreFieldName(string certificateDataFieldName, string[] defaultKeys) =>
+        certificateDataFieldName?.Split(',')
+            .Select(k => k.Trim())
+            .FirstOrDefault(k => k.Length > 0 && !k.StartsWith('.') &&
+                                 !(defaultKeys ?? Array.Empty<string>()).Any(d =>
+                                     !d.Contains('.') && d.Equals(k, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>
+    /// The field a new keystore is written to: the configured <c>CertificateDataFieldName</c>
+    /// (<see cref="ConfiguredKeystoreFieldName"/>), otherwise <paramref name="defaultFieldName"/>.
+    /// </summary>
+    protected string NewKeystoreFieldName(string defaultFieldName) =>
+        ConfiguredKeystoreFieldName() ?? defaultFieldName;
+
+    /// <summary>
     /// Parses a keystore alias of the form <c>&lt;fieldName&gt;/&lt;certAlias&gt;</c> and resolves the
     /// corresponding existing data and key name from the supplied inventory.
     /// </summary>
     /// <param name="alias">The raw alias string (e.g. <c>"keystore.jks/mycert"</c> or just <c>"mycert"</c>).</param>
     /// <param name="inventory">The current K8S secret inventory (field → bytes). May be null or empty.</param>
-    /// <param name="defaultFieldName">Field name to use when no prefix is present and the inventory is empty.</param>
+    /// <param name="defaultFieldName">
+    /// Field name to use when no prefix is present and the inventory is empty. Pass
+    /// <see cref="NewKeystoreFieldName"/>, so the configured <c>CertificateDataFieldName</c> is used when there is one.
+    /// </param>
     /// <returns>
     /// A tuple containing:
     /// <list type="bullet">
@@ -640,7 +702,7 @@ public abstract class SecretHandlerBase : ISecretHandler
         Dictionary<string, byte[]> inventory,
         string defaultFieldName)
     {
-        var result = ParseKeystoreAliasCore(alias, inventory, defaultFieldName);
+        var result = ParseKeystoreAliasCore(alias, inventory, defaultFieldName, ConfiguredKeystoreFieldName());
         Logger.LogDebug("Parsed alias '{Alias}' → field='{Field}', certAlias='{CertAlias}'",
             alias, result.fieldName ?? "(none)", result.certAlias);
         return result;
@@ -649,10 +711,18 @@ public abstract class SecretHandlerBase : ISecretHandler
     /// <summary>
     /// Core alias parsing logic, separated for testability.
     /// </summary>
+    /// <param name="alias">The raw alias.</param>
+    /// <param name="inventory">The keystore fields of the secret.</param>
+    /// <param name="defaultFieldName">Field for an alias without a prefix when the secret has no keystore field.</param>
+    /// <param name="preferredFieldName">
+    /// The configured <c>CertificateDataFieldName</c>, or null. An alias without a prefix goes to this field when the
+    /// secret has it; otherwise to the secret's first keystore field, as before.
+    /// </param>
     internal static (string fieldName, string certAlias, byte[] existingData, string existingKeyName) ParseKeystoreAliasCore(
         string alias,
         Dictionary<string, byte[]> inventory,
-        string defaultFieldName)
+        string defaultFieldName,
+        string preferredFieldName = null)
     {
         var separatorIdx = alias.IndexOf('/');
         var fieldName = separatorIdx > 0 ? alias[..separatorIdx] : null;
@@ -669,9 +739,13 @@ public abstract class SecretHandlerBase : ISecretHandler
             }
             else if (fieldName == null)
             {
-                var firstKey = inventory.Keys.First();
-                existingData = inventory[firstKey];
-                existingKeyName = firstKey;
+                var key = (preferredFieldName == null
+                              ? null
+                              : inventory.Keys.FirstOrDefault(k =>
+                                  k.Equals(preferredFieldName, StringComparison.OrdinalIgnoreCase)))
+                          ?? inventory.Keys.First();
+                existingData = inventory[key];
+                existingKeyName = key;
             }
             // else: fieldName specified but not yet in inventory → existingData stays null (new field)
         }

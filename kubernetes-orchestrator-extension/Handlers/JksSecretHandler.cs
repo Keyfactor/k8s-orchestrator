@@ -31,6 +31,9 @@ public class JksSecretHandler : SecretHandlerBase
     /// </summary>
     private static readonly string[] DefaultAllowedKeys = { "jks", "keystore.jks", "truststore.jks" };
 
+    /// <summary>Field a new keystore is written to when no <c>CertificateDataFieldName</c> is configured.</summary>
+    private const string DefaultNewFieldName = "keystore.jks";
+
     /// <inheritdoc />
     public override string[] AllowedKeys => DefaultAllowedKeys;
 
@@ -231,7 +234,7 @@ public class JksSecretHandler : SecretHandlerBase
             var passwords = ResolvePasswordCandidates(k8sData.Secret);
 
             var (_, certAlias, existingData, existingKeyName) =
-                ParseKeystoreAlias(alias, k8sData.Inventory, "keystore.jks");
+                ParseKeystoreAlias(alias, k8sData.Inventory, NewKeystoreFieldName(DefaultNewFieldName));
 
             // A new keystore field gets the password of the keystore already in the secret
             if (existingData == null)
@@ -243,16 +246,24 @@ public class JksSecretHandler : SecretHandlerBase
             // (for certificate-only entries like trusted CA certs)
             byte[] newCertBytes = certObj.Pkcs12 ?? certObj.CertBytes;
 
-            // Use serializer to update the JKS store
+            // Use serializer to update the JKS store. An existing alias is replaced even when overwrite is false, as
+            // in every release since 1.x; that case is only reported (GitHub issue #106).
+            var replacedWithoutOverwrite = false;
             var newJksBytes = WithStorePassword(passwords, $"JKS keystore field '{LogEscaping.Escape(existingKeyName)}'",
-                pw => serializer.CreateOrUpdateJks(
-                    newCertBytes,
-                    certObj.Password,
-                    certAlias,
-                    existingData,
-                    pw,
-                    remove: false,
-                    includeChain: Context.IncludeCertChain));
+                pw =>
+                {
+                    replacedWithoutOverwrite = !overwrite && existingData != null &&
+                        serializer.DeserializeRemoteCertificateStore(existingData, existingKeyName, pw)
+                            .ContainsAlias(certAlias);
+                    return serializer.CreateOrUpdateJks(
+                        newCertBytes,
+                        certObj.Password,
+                        certAlias,
+                        existingData,
+                        pw,
+                        remove: false,
+                        includeChain: Context.IncludeCertChain);
+                });
 
             // Update the k8sData inventory
             if (k8sData.Inventory == null)
@@ -262,7 +273,10 @@ public class JksSecretHandler : SecretHandlerBase
             k8sData.Inventory[existingKeyName] = newJksBytes;
 
             // Persist to Kubernetes
-            return KubeClient.CreateOrUpdateJksSecret(k8sData, Context.KubeSecretName, Context.KubeNamespace);
+            var written = KubeClient.CreateOrUpdateJksSecret(k8sData, Context.KubeSecretName, Context.KubeNamespace);
+            if (replacedWithoutOverwrite && written != null)
+                ReportAliasReplacedWithoutOverwrite("JKS", existingKeyName, certAlias);
+            return written;
         }
         finally
         {
@@ -292,7 +306,7 @@ public class JksSecretHandler : SecretHandlerBase
             var passwords = ResolvePasswordCandidates(k8sData.Secret);
 
             var (_, certAlias, existingData, existingKeyName) =
-                ParseKeystoreAlias(alias, k8sData.Inventory, "keystore.jks");
+                ParseKeystoreAlias(alias, k8sData.Inventory, NewKeystoreFieldName(DefaultNewFieldName));
 
             if (existingData == null)
             {
@@ -342,7 +356,8 @@ public class JksSecretHandler : SecretHandlerBase
                 Secret = null,
                 Inventory = new Dictionary<string, byte[]>
                 {
-                    { "keystore.jks", jksBytes }
+                    // The configured CertificateDataFieldName, not always keystore.jks (GitHub issue #105)
+                    { NewKeystoreFieldName(DefaultNewFieldName), jksBytes }
                 }
             };
 

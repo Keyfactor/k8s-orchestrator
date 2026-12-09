@@ -301,31 +301,33 @@ stuck in Command's queue). The Command store password is the run's keystore pass
 No case may lead to a password being written: the secret's fields and the password values are compared before and
 after the Add. The cases are SKIPped when Command's K8SJKS/K8SPKCS12 store types lack the three password properties.
 
-## 8. Known issues (K cases)
+## 8. Former known issues (K cases)
 
-These are real deviations found during the PR #103 run. They pre-date the PR and are tracked as GitHub issues. Each is
-codified as a case that asserts the **correct** behaviour and is tagged with its issue number, so it reports `XFAIL` while
-the bug exists and `XPASS` (loudly) as soon as it is fixed; removing the tag then turns it into a normal regression case.
-They never fail the run (unless `E2E_STRICT_XPASS=true`).
+These are deviations found during the PR #103 run, tracked as GitHub issues #105-#108. They were codified as
+expected-fail cases tagged with their issue numbers (`XFAIL` while the bug existed). 2.0.2 fixes them, so the tags
+are removed: they are ordinary PASS/FAIL regression cases now and keep the issue number in their ID. The
+`XFAIL`/`XPASS` mechanism stays for future known issues (`verdict ... <issue>`).
 
-| ID | Issue | Correct behaviour asserted | Current behaviour |
+| ID | Issue | Behaviour asserted (2.0.2) | Behaviour before 2.0.2 |
 |---|---|---|---|
-| K105a | [#105](https://github.com/Keyfactor/k8s-orchestrator/issues/105) | K8SJKS store created with `CertificateDataFieldName=app.jks`: after an Add the secret's data key is `app.jks` | writes `keystore.jks` |
-| K105b | #105 | K8SPKCS12 store with `CertificateDataFieldName=keystore.p12`: the data key is `keystore.p12` | writes `keystore.pfx` |
-| K106a | [#106](https://github.com/Keyfactor/k8s-orchestrator/issues/106) | K8SJKS Add (leaf4) on an existing alias with overwrite=false is refused (job Failure) and the alias still holds leaf3 | replaces the entry |
-| K106b | #106 | the same for K8SPKCS12 | replaces the entry |
-| K107 | [#107](https://github.com/Keyfactor/k8s-orchestrator/issues/107) | a K8SNS store created with `CreateIfMissing` completes its Create job with Success | fails with "Invalid namespace alias format: ''" and is retried every 5 minutes |
-| K107b | #107 (same class) | a K8SCluster store created with `CreateIfMissing` completes its Create job with Success | fails with "Invalid cluster alias format: ''. Expected: namespace/secrets/type/name" and is retried (the suite unschedules the retries) |
-| K108 | [#108](https://github.com/Keyfactor/k8s-orchestrator/issues/108) | jobs that finished `Success` leave no `[Error]` / `[Warn]` log lines from `Keyfactor.Extensions.Orchestrator.K8S.*` in the UO log | noisy Error/Warn lines on successful jobs |
+| K105a | [#105](https://github.com/Keyfactor/k8s-orchestrator/issues/105) | K8SJKS store created with `CertificateDataFieldName=app.jks`: after an Add the secret's data key is `app.jks` | wrote `keystore.jks` |
+| K105b | #105 | K8SPKCS12 store with `CertificateDataFieldName=keystore.p12`: the data key is `keystore.p12` | wrote `keystore.pfx` |
+| K106a | [#106](https://github.com/Keyfactor/k8s-orchestrator/issues/106) | K8SJKS Add (leaf4) on an existing alias with overwrite=false: job Success and the alias holds leaf4. Every release since 1.x replaced the entry, and 2.0.2 keeps that | the same, but silently |
+| K106b | #106 | the same for K8SPKCS12 | the same, but silently |
+| K106c | #106 | the K106a and K106b jobs each wrote one `AUDIT keystore_alias_replaced ... Overwrite=false ... Outcome=REPLACED` record to the UO log | no record |
+| K107 | [#107](https://github.com/Keyfactor/k8s-orchestrator/issues/107) | a K8SNS store created with `CreateIfMissing` completes its Create job with Success (the namespace exists; nothing is created) | failed with "Invalid namespace alias format: ''" and was retried every 5 minutes |
+| K107b | #107 (same class) | a K8SCluster store created with `CreateIfMissing` completes its Create job with Success | failed with "Invalid cluster alias format: ''. Expected: namespace/secrets/type/name" and was retried |
+| K108 | [#108](https://github.com/Keyfactor/k8s-orchestrator/issues/108) | jobs that finished `Success` leave no `[Error]` line, and no `[Warn]` line other than an actionable one, from `Keyfactor.Extensions.Orchestrator.K8S.*` in the UO log | about 1000 Error/Warn lines per run (empty kubeconfig, empty PAM fields, password probes, DER fallback) |
 
-K107 and K107b need a fresh prefix (the Create job only runs when the store is created). K108 needs `E2E_UO_LOG_CMD`; it reads
-the UO log (the log of the whole run: with the container log, which rotates, it SKIPs when the log no longer reaches the
-run's first job; `scripts/e2e/uo-log-loki.sh` reads it from Loki instead), keeps lines whose fourth field (the job history id) belongs to a successful job of this run and whose
-logger starts with `Keyfactor.Extensions.Orchestrator.K8S`, counts the `[Error]` and `[Warn]` ones, and prints only
-counts per logger (never log messages). Otherwise it reports SKIP.
-
-K106 is the "Add on an existing alias with overwrite=false must be refused" case that the PR #103 run recorded for
-JKS and PKCS12.
+K107 and K107b need a fresh prefix (the Create job only runs when the store is created). K106c and K108 need
+`E2E_UO_LOG_CMD`; they read the UO log (the log of the whole run: with the container log, which rotates, K108 SKIPs
+when the log no longer reaches the run's first job; `scripts/e2e/uo-log-loki.sh` reads it from Loki instead). K108
+keeps lines whose fourth field (the job history id) belongs to a successful job of this run and whose logger starts
+with `Keyfactor.Extensions.Orchestrator.K8S`, and counts every `[Error]` line and every `[Warn]` line whose message
+does not match `K108_ACTIONABLE` in `management.sh`. Those are warnings an operator can act on, most of them caused
+on purpose by the cases above: a certificate-only TLS Add, `SeparateChain` without `IncludeCertChain`, a DER
+certificate with `IncludeCertChain`, K106's overwrite=false, a store whose secret does not exist yet, the password
+fallback and the substring keystore-field warnings. It prints only counts per logger (never log messages).
 
 ## 9. Previous-build regression comparison (B cases)
 
@@ -517,7 +519,7 @@ the PR #103 build staged), not the whole suite.
 | D1-D15 (D11a/b, D13a/b, D14a-c), D16 | `discovery.sh` |
 | D17a-d, D18, D19 | `rbac.sh` |
 | I1-I13 (I9a/b, I10a-d) | `inventory.sh` |
-| M1-M24 and sub-IDs, K105-K108 (K107b) | `management.sh` |
+| M1-M24 and sub-IDs, K105-K108 (K106c, K107b) | `management.sh` |
 | P1-P4 (a-d) | `passwords.sh` |
 | B1-B5 | `baseline.sh` |
 | (K108 log source, optional) | `uo-log-loki.sh` |

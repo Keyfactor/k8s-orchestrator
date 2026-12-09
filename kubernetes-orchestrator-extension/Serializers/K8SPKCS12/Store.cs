@@ -216,7 +216,9 @@ internal class Pkcs12CertificateStoreSerializer : ICertificateStoreSerializer
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "PKCS12 load failed ({ExType}), falling back to raw X.509 parsing", ex.GetType().Name);
+            // The normal path for a certificate-only entry (DER, no private key), so not a Warning (GitHub issue #108)
+            _logger.LogDebug("New certificate is not PKCS12 ({ExType}), reading it as an X.509 certificate",
+                ex.GetType().Name);
             var certificate = new X509CertificateParser().ReadCertificate(pkcs12Bytes);
             newCert = storeBuilder.Build();
             newCert.SetCertificateEntry(alias, new X509CertificateEntry(certificate));
