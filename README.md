@@ -116,6 +116,29 @@ Leave **Server Password blank** (select "No value" in the Command UI) for stores
 For full setup instructions, scripts, example kubeconfig files, and the UO deployment manifest for all
 three authentication methods, see the [service account setup guide](./scripts/kubernetes/README.md).
 
+### Certificate chains on Keyfactor Command 26.x: trust bundle required
+
+The extension does not build certificate chains itself. A store with `IncludeCertChain` set writes the chain that
+Keyfactor Command sends with the certificate:
+- for `K8SSecret`, `K8STLSSecr`, `K8SNS` and `K8SCluster`, the intermediate and root certificates go into `tls.crt`
+  (or into `ca.crt` with `SeparateChain`);
+- for `K8SJKS` and `K8SPKCS12`, they go into the chain of the keystore entry.
+
+Keyfactor Command 26.x sends that chain only when it can build it up to a **trusted** root. The root counts as trusted
+when it is in a **trust bundle**, or when Command can fetch the issuer certificates from the certificates' AIA
+(Authority Information Access) URLs. Having the intermediate and root certificates in the Command database is not
+enough on 26.x, although it was on 25.x.
+
+When Command cannot build the chain:
+- it sends the leaf certificate only, and the job still succeeds, so the secret or keystore holds just the leaf;
+- Command logs `Unable to build certificate chain. Processing will continue as though there is not one`.
+
+**On Keyfactor Command 26.x, add the root certificate of every CA whose certificates you deploy with their chain to a
+trust bundle.** On Command 26.2.2 the trust bundle did not need to be assigned to the certificate store.
+
+To check a certificate before you deploy it, download it from Command with its chain included. If the download fails
+with "Chain could not be built", an Add of that certificate carries the leaf only.
+
 ## Certificate Store Types
 
 To use the Kubernetes Universal Orchestrator extension, you **must** create the Certificate Store Types required for your use-case. This only needs to happen _once_ per Keyfactor Command instance.
@@ -2221,6 +2244,17 @@ The Kubernetes Orchestrator Extension supports certificate discovery jobs.  This
    ![discover_server_password.png](./docs/screenshots/discovery/discover_server_password.png)
 5. Click the "Save" button and wait for the Orchestrator to run the job. This may take some time depending on the number of certificates in the store and the Orchestrator's check-in schedule.
 
+**Keep `Directories to ignore` at 500 characters or fewer** (commas included):
+- **Keyfactor Command 26.x** accepts a longer value but passes only the first 500 characters to the orchestrator, and
+  drops the rest without an error. The namespaces after the cut are searched. If the service account may not list
+  secrets in one of them, the discovery job fails with `Forbidden`.
+- **Keyfactor Command 25.x** stores at most 512 characters. Scheduling a job with a longer value fails with "Keyfactor
+  encountered an error processing the request".
+
+To exclude many namespaces, name the namespaces to search in `Directories to search` instead of using `all` with a long
+ignore list, or split the discovery into several jobs. On 25.x, `Directories to search` is also stored in at most 512
+characters; its limit on 26.x has not been measured.
+
 <details><summary>K8SJKS</summary>
 ### K8SJKS Discovery Job
 
@@ -2234,7 +2268,8 @@ namespaces. Namespace names are trimmed and `all` is case-insensitive. If left b
 - `Directories to ignore` - comma separated list of namespaces to exclude from the discovery results. Applies to every
   namespace in `Directories to search`, including when it is `all`. Namespace names are trimmed and compared case-insensitively.
   Ignored namespaces are skipped before anything is listed in them, so the service account does not need permission to
-  list secrets there (for example `kube-system`).
+  list secrets there (for example `kube-system`). Keep the value at 500 characters or fewer: Keyfactor Command 26.x
+  passes only the first 500 characters to the orchestrator (see the Discovery section).
 
 Only `Opaque` secrets that contain at least one matching data key are discovered; other `Opaque` secrets are skipped. A data
 key matches when it equals an allowed key or ends with `.<allowed key>`, case-insensitively, so the default `jks` matches
@@ -2256,7 +2291,8 @@ For discovery of `K8SNS` stores you can use the following params to select which
 - `Directories to ignore` - comma separated list of namespaces to exclude from the discovery results. Applies to every
   namespace in `Directories to search`, including when it is `all`. Namespace names are trimmed and compared case-insensitively.
   Ignored namespaces are skipped before anything is listed in them, so the service account does not need permission to
-  list secrets there (for example `kube-system`).
+  list secrets there (for example `kube-system`). Keep the value at 500 characters or fewer: Keyfactor Command 26.x
+  passes only the first 500 characters to the orchestrator (see the Discovery section).
 
 Every namespace matched by `Directories to search` (and not ignored) is returned, whether or not it currently contains
 any certificate secrets. Secret-level filters such as `File name patterns to match` do not apply to `K8SNS` discovery.
@@ -2275,7 +2311,8 @@ For discovery of `K8SPKCS12` stores you can use the following params to filter t
 - `Directories to ignore` - comma separated list of namespaces to exclude from the discovery results. Applies to every
   namespace in `Directories to search`, including when it is `all`. Namespace names are trimmed and compared case-insensitively.
   Ignored namespaces are skipped before anything is listed in them, so the service account does not need permission to
-  list secrets there (for example `kube-system`).
+  list secrets there (for example `kube-system`). Keep the value at 500 characters or fewer: Keyfactor Command 26.x
+  passes only the first 500 characters to the orchestrator (see the Discovery section).
 
 Only `Opaque` secrets that contain at least one matching data key are discovered; other `Opaque` secrets are skipped. A data
 key matches when it equals an allowed key or ends with `.<allowed key>`, case-insensitively, so the default `pfx` matches
@@ -2292,7 +2329,8 @@ For discovery of `K8SSecret` stores you can use the following params to filter t
 - `Directories to ignore` - comma separated list of namespaces to exclude from the discovery results. Applies to every
   namespace in `Directories to search`, including when it is `all`. Namespace names are trimmed and compared case-insensitively.
   Ignored namespaces are skipped before anything is listed in them, so the service account does not need permission to
-  list secrets there (for example `kube-system`).
+  list secrets there (for example `kube-system`). Keep the value at 500 characters or fewer: Keyfactor Command 26.x
+  passes only the first 500 characters to the orchestrator (see the Discovery section).
 
 An `Opaque` secret is discovered only when it contains a data key that `K8SSecret` inventory reads as a certificate.
 Keys are matched exactly and case-sensitively: `tls.crt`, `certificate`, `cert`, `crt`, `cert.pem`, `certificate.pem`.
@@ -2316,7 +2354,8 @@ For discovery of `K8STLSSecr` stores you can use the following params to filter 
 - `Directories to ignore` - comma separated list of namespaces to exclude from the discovery results. Applies to every
   namespace in `Directories to search`, including when it is `all`. Namespace names are trimmed and compared case-insensitively.
   Ignored namespaces are skipped before anything is listed in them, so the service account does not need permission to
-  list secrets there (for example `kube-system`).
+  list secrets there (for example `kube-system`). Keep the value at 500 characters or fewer: Keyfactor Command 26.x
+  passes only the first 500 characters to the orchestrator (see the Discovery section).
 
 Only secrets of type `kubernetes.io/tls` that contain a non-empty `tls.crt` are discovered. `tls.key` is not required: a
 secret with `tls.crt` but no `tls.key` (a certificate-only TLS secret) is discovered and inventoried with its

@@ -78,6 +78,29 @@ Leave **Server Password blank** (select "No value" in the Command UI) for stores
 For full setup instructions, scripts, example kubeconfig files, and the UO deployment manifest for all
 three authentication methods, see the [service account setup guide](./scripts/kubernetes/README.md).
 
+### Certificate chains on Keyfactor Command 26.x: trust bundle required
+
+The extension does not build certificate chains itself. A store with `IncludeCertChain` set writes the chain that
+Keyfactor Command sends with the certificate:
+- for `K8SSecret`, `K8STLSSecr`, `K8SNS` and `K8SCluster`, the intermediate and root certificates go into `tls.crt`
+  (or into `ca.crt` with `SeparateChain`);
+- for `K8SJKS` and `K8SPKCS12`, they go into the chain of the keystore entry.
+
+Keyfactor Command 26.x sends that chain only when it can build it up to a **trusted** root. The root counts as trusted
+when it is in a **trust bundle**, or when Command can fetch the issuer certificates from the certificates' AIA
+(Authority Information Access) URLs. Having the intermediate and root certificates in the Command database is not
+enough on 26.x, although it was on 25.x.
+
+When Command cannot build the chain:
+- it sends the leaf certificate only, and the job still succeeds, so the secret or keystore holds just the leaf;
+- Command logs `Unable to build certificate chain. Processing will continue as though there is not one`.
+
+**On Keyfactor Command 26.x, add the root certificate of every CA whose certificates you deploy with their chain to a
+trust bundle.** On Command 26.2.2 the trust bundle did not need to be assigned to the certificate store.
+
+To check a certificate before you deploy it, download it from Command with its chain included. If the download fails
+with "Chain could not be built", an Add of that certificate carries the leaf only.
+
 ## Terraform Modules
 
 Reusable Terraform modules are available for all store types using the [Keyfactor Terraform Provider](https://registry.terraform.io/providers/keyfactor-pub/keyfactor/latest). See the [terraform/](./terraform/) directory for modules, examples, and documentation.
@@ -98,6 +121,17 @@ The Kubernetes Orchestrator Extension supports certificate discovery jobs.  This
    ![discover_server_username.png](./docs/screenshots/discovery/discover_server_username.png)
    ![discover_server_password.png](./docs/screenshots/discovery/discover_server_password.png)
 5. Click the "Save" button and wait for the Orchestrator to run the job. This may take some time depending on the number of certificates in the store and the Orchestrator's check-in schedule.
+
+**Keep `Directories to ignore` at 500 characters or fewer** (commas included):
+- **Keyfactor Command 26.x** accepts a longer value but passes only the first 500 characters to the orchestrator, and
+  drops the rest without an error. The namespaces after the cut are searched. If the service account may not list
+  secrets in one of them, the discovery job fails with `Forbidden`.
+- **Keyfactor Command 25.x** stores at most 512 characters. Scheduling a job with a longer value fails with "Keyfactor
+  encountered an error processing the request".
+
+To exclude many namespaces, name the namespaces to search in `Directories to search` instead of using `all` with a long
+ignore list, or split the discovery into several jobs. On 25.x, `Directories to search` is also stored in at most 512
+characters; its limit on 26.x has not been measured.
 
 ## Troubleshooting
 
