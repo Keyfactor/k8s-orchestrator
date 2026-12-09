@@ -61,6 +61,12 @@ public interface ISecretHandler
     List<InventoryEntry> GetInventoryEntries(long jobId);
 
     /// <summary>
+    /// Reasons the last <see cref="GetInventoryEntries"/> result is incomplete, e.g. namespaces the service account
+    /// could not list. Empty when the inventory is complete. The inventory job reports a Warning when not empty.
+    /// </summary>
+    IReadOnlyList<string> InventoryWarnings { get; }
+
+    /// <summary>
     /// Checks if this secret has a private key.
     /// </summary>
     /// <returns>True if the secret contains a private key.</returns>
@@ -101,8 +107,13 @@ public interface ISecretHandler
     /// </summary>
     /// <param name="allowedKeys">Data keys to look for in secrets.</param>
     /// <param name="namespacesCsv">Comma-separated namespaces to search, or "all" for cluster-wide.</param>
+    /// <param name="ignoredNamespaces">
+    /// Namespaces to exclude (case-insensitive, whitespace-tolerant). They are removed before any API call lists their
+    /// secrets, so a service account that cannot list secrets in an ignored namespace does not fail the job.
+    /// </param>
     /// <returns>List of store paths in format "namespace/secretname".</returns>
-    List<string> DiscoverStores(string[] allowedKeys, string namespacesCsv);
+    List<string> DiscoverStores(string[] allowedKeys, string namespacesCsv,
+        IEnumerable<string> ignoredNamespaces = null);
 
     #endregion
 
@@ -148,8 +159,14 @@ public interface ISecretOperationContext
     /// <summary>Password secret path (for buddy password pattern).</summary>
     string PasswordSecretPath { get; }
 
-    /// <summary>Password field name in buddy secret.</summary>
+    /// <summary>
+    /// Name of the field holding the store password: in the buddy secret when <see cref="PasswordSecretPath"/> is
+    /// set, otherwise in the keystore's own secret when <see cref="PasswordIsK8SSecret"/> is true.
+    /// </summary>
     string PasswordFieldName { get; }
+
+    /// <summary>Whether the store password is kept in a Kubernetes secret rather than supplied by Command.</summary>
+    bool PasswordIsK8SSecret { get; }
 
     /// <summary>Whether to store certificate chain separately.</summary>
     bool SeparateChain { get; }

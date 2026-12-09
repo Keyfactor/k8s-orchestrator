@@ -199,7 +199,7 @@ $Body = @'
     {
       "Name": "PasswordFieldName",
       "DisplayName": "PasswordFieldName",
-      "Description": "The field name to use when looking for the JKS keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`.",
+      "Description": "The field name that holds the JKS keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret.",
       "Type": "String",
       "DependsOn": "",
       "DefaultValue": "password",
@@ -208,7 +208,7 @@ $Body = @'
     {
       "Name": "PasswordIsK8SSecret",
       "DisplayName": "PasswordIsK8SSecret",
-      "Description": "Indicates whether the password to the JKS keystore is stored in a separate K8S secret.",
+      "Description": "Indicates whether the password to the JKS keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret.",
       "Type": "Bool",
       "DependsOn": "",
       "DefaultValue": "false",
@@ -385,7 +385,7 @@ $Body = @'
     {
       "Name": "PasswordFieldName",
       "DisplayName": "Password Field Name",
-      "Description": "The field name to use when looking for the PKCS12 keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`.",
+      "Description": "The field name that holds the PKCS12 keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret.",
       "Type": "String",
       "DependsOn": "",
       "DefaultValue": "password",
@@ -394,7 +394,7 @@ $Body = @'
     {
       "Name": "PasswordIsK8SSecret",
       "DisplayName": "Password Is K8S Secret",
-      "Description": "Indicates whether the password to the PKCS12 keystore is stored in a separate K8S secret object.",
+      "Description": "Indicates whether the password to the PKCS12 keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret.",
       "Type": "Bool",
       "DependsOn": "",
       "DefaultValue": "false",
