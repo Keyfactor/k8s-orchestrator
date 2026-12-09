@@ -64,9 +64,11 @@ internal class JksCertificateStoreSerializer : ICertificateStoreSerializer
 
         _logger.LogTrace("storePath: {Path}", storePath);
         
+        // Password failures are logged at Debug: the handler tries the next store password candidate, and reports the
+        // outcome itself (a Warning when another candidate opened the store, the job failure when none did).
         if (string.IsNullOrEmpty(storePassword))
         {
-            _logger.LogError("JKS store password is null or empty for store at path '{Path}'", storePath);
+            _logger.LogDebug("JKS store password is null or empty for store at path '{Path}'", storePath);
             throw new ArgumentException("JKS store password is null or empty");
         }
 
@@ -88,20 +90,14 @@ internal class JksCertificateStoreSerializer : ICertificateStoreSerializer
         }
         catch (Exception ex)
         {
-            _logger.LogError("Error loading JKS store: {Ex}", ex.Message);
             if (ex.Message.Contains("password incorrect or store tampered with"))
             {
-                if (storePassword == string.Empty)
-                {
-                    _logger.LogError("Unable to load JKS store using empty password, please provide a valid password");
-                }
-                else
-                {
-                    _logger.LogError("Unable to load JKS store using provided password: {Password}", LoggingUtilities.RedactPassword(storePassword));
-                }
-                
+                _logger.LogDebug("JKS store at path '{Path}' does not open with this password: {Ex}", storePath,
+                    ex.Message);
                 throw;
             }
+
+            _logger.LogError("Error loading JKS store: {Ex}", ex.Message);
 
             // Attempt to read JKS store as Pkcs12Store
             try
@@ -322,7 +318,8 @@ internal class JksCertificateStoreSerializer : ICertificateStoreSerializer
         {
             if (ex.Message.Contains("password incorrect or store tampered with"))
             {
-                _logger.LogError("Unable to load JKS store: incorrect password");
+                // Debug: the handler tries the next store password candidate and reports the outcome itself
+                _logger.LogDebug("Existing JKS store does not open with this password");
                 throw;
             }
 
@@ -359,7 +356,9 @@ internal class JksCertificateStoreSerializer : ICertificateStoreSerializer
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "JKS load failed ({ExType}), falling back to raw X.509 parsing", ex.GetType().Name);
+            // The normal path for a certificate-only entry (DER, no private key), so not a Warning (GitHub issue #108)
+            _logger.LogDebug("New certificate is not PKCS12 ({ExType}), reading it as an X.509 certificate",
+                ex.GetType().Name);
             var certificate = new X509CertificateParser().ReadCertificate(pkcs12Bytes);
             newCert = storeBuilder.Build();
             newCert.SetCertificateEntry(alias, new X509CertificateEntry(certificate));

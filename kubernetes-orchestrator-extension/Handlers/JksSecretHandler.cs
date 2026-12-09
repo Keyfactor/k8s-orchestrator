@@ -13,6 +13,7 @@ using k8s.Models;
 using Keyfactor.Extensions.Orchestrator.K8S.Clients;
 using Keyfactor.Extensions.Orchestrator.K8S.Jobs;
 using Keyfactor.Extensions.Orchestrator.K8S.Serializers.K8SJKS;
+using Keyfactor.Extensions.Orchestrator.K8S.Utilities;
 using Keyfactor.Orchestrators.Extensions;
 using Microsoft.Extensions.Logging;
 using Org.BouncyCastle.Security;
@@ -29,6 +30,9 @@ public class JksSecretHandler : SecretHandlerBase
     /// Default allowed data keys for JKS keystores.
     /// </summary>
     private static readonly string[] DefaultAllowedKeys = { "jks", "keystore.jks", "truststore.jks" };
+
+    /// <summary>Field a new keystore is written to when no <c>CertificateDataFieldName</c> is configured.</summary>
+    private const string DefaultNewFieldName = "keystore.jks";
 
     /// <inheritdoc />
     public override string[] AllowedKeys => DefaultAllowedKeys;
@@ -85,10 +89,13 @@ public class JksSecretHandler : SecretHandlerBase
             var serializer = new JksCertificateStoreSerializer(null);
             var result = new Dictionary<string, KeystoreAliasEntry>();
 
+            // Once per read, not per keystore field: it may read the password secret and log a warning.
+            var passwords = k8sData.Inventory.Count > 0 ? ResolvePasswordCandidates(k8sData.Secret) : null;
+
             foreach (var (keyName, keyBytes) in k8sData.Inventory)
             {
-                var password = ResolvePassword(k8sData.Secret);
-                var store = serializer.DeserializeRemoteCertificateStore(keyBytes, keyName, password);
+                var store = WithStorePassword(passwords, $"JKS keystore field '{LogEscaping.Escape(keyName)}'",
+                    pw => serializer.DeserializeRemoteCertificateStore(keyBytes, keyName, pw));
 
                 foreach (var alias in store.Aliases)
                 {
@@ -223,26 +230,40 @@ public class JksSecretHandler : SecretHandlerBase
                 };
             }
 
-            // Get password
-            var storePassword = ResolvePassword(k8sData.Secret);
+            // Get password: an existing keystore is opened, and saved again, with whichever candidate opens it
+            var passwords = ResolvePasswordCandidates(k8sData.Secret);
 
             var (_, certAlias, existingData, existingKeyName) =
-                ParseKeystoreAlias(alias, k8sData.Inventory, "keystore.jks");
+                ParseKeystoreAlias(alias, k8sData.Inventory, NewKeystoreFieldName(DefaultNewFieldName));
+
+            // A new keystore field gets the password of the keystore already in the secret
+            if (existingData == null)
+                passwords = PreferPasswordOfExistingKeystore(passwords, k8sData.Inventory, existingKeyName,
+                    (bytes, field, pw) => serializer.DeserializeRemoteCertificateStore(bytes, field, pw));
 
             // Get certificate bytes for the serializer
             // Use PKCS12 if available (for certificates with private keys), otherwise use raw cert bytes
             // (for certificate-only entries like trusted CA certs)
             byte[] newCertBytes = certObj.Pkcs12 ?? certObj.CertBytes;
 
-            // Use serializer to update the JKS store
-            var newJksBytes = serializer.CreateOrUpdateJks(
-                newCertBytes,
-                certObj.Password,
-                certAlias,
-                existingData,
-                storePassword,
-                remove: false,
-                includeChain: Context.IncludeCertChain);
+            // Use serializer to update the JKS store. An existing alias is replaced even when overwrite is false, as
+            // in every release since 1.x; that case is only reported (GitHub issue #106).
+            var replacedWithoutOverwrite = false;
+            var newJksBytes = WithStorePassword(passwords, $"JKS keystore field '{LogEscaping.Escape(existingKeyName)}'",
+                pw =>
+                {
+                    replacedWithoutOverwrite = !overwrite && existingData != null &&
+                        serializer.DeserializeRemoteCertificateStore(existingData, existingKeyName, pw)
+                            .ContainsAlias(certAlias);
+                    return serializer.CreateOrUpdateJks(
+                        newCertBytes,
+                        certObj.Password,
+                        certAlias,
+                        existingData,
+                        pw,
+                        remove: false,
+                        includeChain: Context.IncludeCertChain);
+                });
 
             // Update the k8sData inventory
             if (k8sData.Inventory == null)
@@ -252,7 +273,10 @@ public class JksSecretHandler : SecretHandlerBase
             k8sData.Inventory[existingKeyName] = newJksBytes;
 
             // Persist to Kubernetes
-            return KubeClient.CreateOrUpdateJksSecret(k8sData, Context.KubeSecretName, Context.KubeNamespace);
+            var written = KubeClient.CreateOrUpdateJksSecret(k8sData, Context.KubeSecretName, Context.KubeNamespace);
+            if (replacedWithoutOverwrite && written != null)
+                ReportAliasReplacedWithoutOverwrite("JKS", existingKeyName, certAlias);
+            return written;
         }
         finally
         {
@@ -278,11 +302,11 @@ public class JksSecretHandler : SecretHandlerBase
                 Context.PasswordFieldName ?? "",
                 keys.ToList());
 
-            // Get password
-            var storePassword = ResolvePassword(k8sData.Secret);
+            // Get password: the keystore is opened, and saved again, with whichever candidate opens it
+            var passwords = ResolvePasswordCandidates(k8sData.Secret);
 
             var (_, certAlias, existingData, existingKeyName) =
-                ParseKeystoreAlias(alias, k8sData.Inventory, "keystore.jks");
+                ParseKeystoreAlias(alias, k8sData.Inventory, NewKeystoreFieldName(DefaultNewFieldName));
 
             if (existingData == null)
             {
@@ -290,14 +314,15 @@ public class JksSecretHandler : SecretHandlerBase
             }
 
             // Use serializer to remove from the JKS store
-            var newJksBytes = serializer.CreateOrUpdateJks(
-                null,
-                null,
-                certAlias,
-                existingData,
-                storePassword,
-                remove: true,
-                includeChain: false);
+            var newJksBytes = WithStorePassword(passwords, $"JKS keystore field '{LogEscaping.Escape(existingKeyName)}'",
+                pw => serializer.CreateOrUpdateJks(
+                    null,
+                    null,
+                    certAlias,
+                    existingData,
+                    pw,
+                    remove: true,
+                    includeChain: false));
 
             // Update the k8sData inventory
             k8sData.Inventory[existingKeyName] = newJksBytes;
@@ -331,7 +356,8 @@ public class JksSecretHandler : SecretHandlerBase
                 Secret = null,
                 Inventory = new Dictionary<string, byte[]>
                 {
-                    { "keystore.jks", jksBytes }
+                    // The configured CertificateDataFieldName, not always keystore.jks (GitHub issue #105)
+                    { NewKeystoreFieldName(DefaultNewFieldName), jksBytes }
                 }
             };
 

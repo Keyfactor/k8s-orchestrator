@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 #
-# management.sh - cases M1..M24 and the known-issue cases K105..K108.
+# management.sh - cases M1..M24 and K105..K108.
+#
+# K105..K108 started as known-issue (expected-fail) cases for GitHub issues #105-#108. Those are fixed in 2.0.2,
+# so they are ordinary PASS/FAIL cases now that keep the issue numbers in their IDs: K105 the configured
+# CertificateDataFieldName, K106 an Add with overwrite=false on an existing keystore alias (replaced and
+# reported, as every release since 1.x replaced it), K107 CreateIfMissing on K8SNS/K8SCluster, K108 log levels.
 #
 # Imports test certificates into Command, creates management stores in the
 # <prefix>-m namespace with CreateIfMissing, then drives Add/Remove through the
@@ -128,7 +133,7 @@ ks_load() {
   [ -n "$KS_FIELD" ] && ks_fetch "$1" "$2" "$KS_FIELD" "$KS_FILE"
   return 0
 }
-ks_has() { ks_aliases "$KS_FILE" "$1" | grep -qx "$2"; }   # TYPE alias:entrytype
+ks_has() { ks_aliases "$KS_FILE" "$1" | grep -x "$2" >/dev/null; }   # TYPE alias:entrytype
 
 # inv_pk STOREID ALIAS : private key flag Command holds for an alias (yes|no|""); ALIAS '*' = first entry
 inv_pk() {
@@ -152,6 +157,9 @@ say "-- importing test certificates into Command"
 for c in leaf2 leaf3 leaf4; do cert_import "$c" pfx || die "could not import $c into Command"; done
 cert_import leaf6 der || die "could not import leaf6 into Command"
 
+say "-- making sure Command sends the test chain (trust bundle on Command 26+)"
+chain_setup
+
 say "-- creating management stores (CreateIfMissing)"
 batch_begin
 KP='"KubeNamespace":"'$M'"'
@@ -172,28 +180,28 @@ mg_store mg-cluster         K8SCluster "$PREFIX-cluster"       "{}" ""
 say "-- waiting for the Create jobs"
 batch_wait
 
-# K107: K8SNS CreateIfMissing
+# K107: K8SNS CreateIfMissing (#107, fixed in 2.0.2: the namespace exists, so the Create job succeeds and creates nothing)
 if want K107; then
   if dry; then
-    verdict K107 1 "K8SNS store with CreateIfMissing: the Create job succeeds" "Management job Success (not retried)" "" 107
+    verdict K107 1 "K8SNS store with CreateIfMissing: the Create job succeeds" "Management job Success (not retried)" ""
   elif [ "$(state_get fresh.mg.mg-ns)" != yes ]; then
     skip K107 "K8SNS CreateIfMissing" "the store already existed from an earlier run; use a fresh --prefix"
   else
     r=$(jr c.mg-ns)
     verdict K107 "$([ "$r" = Success ] && echo 1 || echo 0)" "K8SNS store with CreateIfMissing: the Create job succeeds" \
-      "Management job Success (not retried)" "result='$r' status='$(job_status c.mg-ns)' message='$(jm c.mg-ns)'" 107
+      "Management job Success (not retried)" "result='$r' status='$(job_status c.mg-ns)' message='$(jm c.mg-ns)'"
   fi
 fi
-# K107b: K8SCluster CreateIfMissing (same class as K107: the Create job is handed an empty alias)
+# K107b: K8SCluster CreateIfMissing (same class as K107: the cluster answers, so the Create job succeeds)
 if want K107b; then
   if dry; then
-    verdict K107b 1 "K8SCluster store with CreateIfMissing: the Create job succeeds" "Management job Success (not retried)" "" 107
+    verdict K107b 1 "K8SCluster store with CreateIfMissing: the Create job succeeds" "Management job Success (not retried)" ""
   elif [ "$(state_get fresh.mg.mg-cluster)" != yes ]; then
     skip K107b "K8SCluster CreateIfMissing" "the store already existed from an earlier run; use a fresh --prefix"
   else
     r=$(jr c.mg-cluster)
     verdict K107b "$([ "$r" = Success ] && echo 1 || echo 0)" "K8SCluster store with CreateIfMissing: the Create job succeeds" \
-      "Management job Success (not retried)" "result='$r' status='$(job_status c.mg-cluster)' message='$(jm c.mg-cluster)'" 107
+      "Management job Success (not retried)" "result='$r' status='$(job_status c.mg-cluster)' message='$(jm c.mg-cluster)'"
   fi
 fi
 for n in mg-opaque mg-opaque-sep mg-opaque-nochain mg-opaque2 mg-tls mg-tls-sep mg-tls-conflict mg-tls2 mg-jks mg-jks-nochain mg-jks-field mg-p12; do
@@ -302,7 +310,7 @@ verdict M16 "$ok" "K8SJKS IncludeCertChain=false: leaf only" "job Success; alias
 ks_load "$M" mg-jks-field JKS
 r=$(jr w1.J3); keys=$(sec_keys "$M" mg-jks-field | csv)
 verdict K105a "$([ "$r" = Success ] && [ "$keys" = app.jks ] && echo 1 || echo 0)" \
-  "K8SJKS create/Add honours CertificateDataFieldName=app.jks" "secret data key = app.jks" "job=$r secret data keys='$keys'" 105
+  "K8SJKS create/Add honours CertificateDataFieldName=app.jks" "secret data key = app.jks" "job=$r secret data keys='$keys'"
 
 ks_load "$M" mg-p12 PKCS12
 P1F=${KS_FIELD:-keystore.p12}
@@ -311,7 +319,7 @@ ok=0; [ "$r" = Success ] && ks_has PKCS12 leaf3:PrivateKeyEntry && ok=1
 verdict M18a "$ok" "K8SPKCS12 Add leaf3+key: key entry present" "job Success; alias leaf3 is a PrivateKeyEntry" \
   "job=$r field=$KS_FIELD entries=$(ks_aliases "$KS_FILE" PKCS12 | csv)"
 verdict K105b "$([ "$r" = Success ] && [ "$keys" = keystore.p12 ] && echo 1 || echo 0)" \
-  "K8SPKCS12 create/Add honours CertificateDataFieldName=keystore.p12" "secret data key = keystore.p12" "job=$r secret data keys='$keys'" 105
+  "K8SPKCS12 create/Add honours CertificateDataFieldName=keystore.p12" "secret data key = keystore.p12" "job=$r secret data keys='$keys'"
 
 # ---------------------------------------------------------- wave 2 ---------
 say "-- wave 2: refusals, overwrite, removes, second ops on shared stores"
@@ -364,8 +372,11 @@ verdict M14 "$ok" "K8SJKS cert-only Add (alias leaf6): trusted-cert entry, key=N
 
 ks_load "$M" mg-jks-nochain JKS
 r=$(jr w2.J2); t=$(ks_alias_thumb "$KS_FILE" JKS leaf3)
-verdict K106a "$([ "$r" = Failure ] && [ "$t" = leaf3 ] && echo 1 || echo 0)" \
-  "K8SJKS Add on an existing alias with overwrite=false is refused" "job Failure; alias leaf3 still holds leaf3" "job=$r alias leaf3 holds ${t:-<none>}" 106
+# K106 (#106): every release since 1.x replaces an existing keystore alias even with overwrite=false; 2.0.2 keeps
+# that and reports it (Warning + AUDIT keystore_alias_replaced, checked in K106c from the UO log).
+verdict K106a "$([ "$r" = Success ] && [ "$t" = leaf4 ] && echo 1 || echo 0)" \
+  "K8SJKS Add on an existing alias with overwrite=false replaces it (1.x behaviour, now reported)" \
+  "job Success; alias leaf3 now holds leaf4" "job=$r alias leaf3 holds ${t:-<none>}"
 
 ks_load "$M" mg-p12 PKCS12
 r=$(jr w2.P1)
@@ -418,8 +429,9 @@ verdict M15 "$ok" "K8SJKS Add on an existing alias with overwrite=true (alias ke
 
 ks_load "$M" mg-p12 PKCS12
 r=$(jr w3.P1); t=$(ks_alias_thumb "$KS_FILE" PKCS12 leaf3)
-verdict K106b "$([ "$r" = Failure ] && [ "$t" = leaf3 ] && echo 1 || echo 0)" \
-  "K8SPKCS12 Add on an existing alias with overwrite=false is refused" "job Failure; alias leaf3 still holds leaf3" "job=$r alias leaf3 holds ${t:-<none>}" 106
+verdict K106b "$([ "$r" = Success ] && [ "$t" = leaf4 ] && echo 1 || echo 0)" \
+  "K8SPKCS12 Add on an existing alias with overwrite=false replaces it (1.x behaviour, now reported)" \
+  "job Success; alias leaf3 now holds leaf4" "job=$r alias leaf3 holds ${t:-<none>}"
 
 r=$(jr w3.N1); chain=$(sec_chain "$M" ns-op1 tls.crt); key=$(sec_has_key "$M" ns-op1 tls.key)
 ok=0; [ "$r" = Success ] && chain_is "$chain" leaf2 leaf2,int,root && [ "$key" = yes ] && ok=1
@@ -542,12 +554,18 @@ ok=0; [ "$(jr w8.N1)" = Success ] && ! sec_exists "$M" ns-tlsnokey && ok=1
 verdict M22d "$ok" "K8SNS Remove tls/ns-tlsnokey: secret deleted" "job Success; secret gone" \
   "job=$(jr w8.N1) secret-exists=$(sec_exists "$M" ns-tlsnokey && echo yes || echo no)"
 
-# ---------------------------------------------------------- K108 ------------
-# Error/Warn log lines emitted by the extension during jobs that SUCCEEDED.
-if want K108; then
+# ---------------------------------------------------------- K106c / K108 ----
+# Both read the UO log. K108: Error/Warn log lines emitted by the extension during jobs that SUCCEEDED (#108).
+# Successful jobs may still log a Warning an operator can act on; those are listed in K108_ACTIONABLE (extended
+# regular expressions matched against the message). Every Error line counts. The cases above deliberately cause
+# most of these warnings (a cert-only TLS Add, SeparateChain without IncludeCertChain, K106's overwrite=false).
+K108_ACTIONABLE='TLS secrets require a private key|IncludeCertChain is enabled but certificate is DER format|Invalid configuration: SeparateChain=true but IncludeCertChain=false|although the job.s Overwrite flag is false|^Store not found: |has no certificate data \(tls\.crt is empty or missing\)|keystore only because its name contains an allowed key|\(PasswordFieldName\)|\(StorePasswordPath\)'
+if want K106c || want K108; then
   if dry; then
-    verdict K108 1 "no Error/Warn log lines from the extension for successful jobs" "0 lines" "" 108
+    verdict K106c 1 "K8SJKS/K8SPKCS12 Add that replaced an alias with overwrite=false wrote AUDIT keystore_alias_replaced" "one record per job" ""
+    verdict K108 1 "no Error lines, and no Warn lines but actionable ones, from the extension for successful jobs" "0 lines" ""
   elif [ -z "${E2E_UO_LOG_CMD:-}" ]; then
+    skip K106c "keystore_alias_replaced audit record" "E2E_UO_LOG_CMD is not set (command that prints the UO log)"
     skip K108 "log noise on successful jobs" "E2E_UO_LOG_CMD is not set (command that prints the UO log)"
   else
     E2E_HIST_LIMIT=2000
@@ -560,21 +578,40 @@ if want K108; then
     export E2E_LOG_SINCE
     lab_uo_logs > "$TMPD/uolog" || true
     if [ ! -s "$TMPD/uolog" ]; then
+      skip K106c "keystore_alias_replaced audit record" "E2E_UO_LOG_CMD printed nothing"
       skip K108 "log noise on successful jobs" "E2E_UO_LOG_CMD printed nothing"
     else
+      # K106c: the jobs of K106a (w2.J2) and K106b (w3.P1) each wrote one AUDIT keystore_alias_replaced record
+      if want K106c; then
+        got=""; ok=1
+        for j in w2.J2 w3.P1; do
+          id=$(job_id "$j")
+          c=$(awk -v id="$id" '$4 == id && index($0, "AUDIT keystore_alias_replaced:") && index($0, "Overwrite=false") && index($0, "Outcome=REPLACED") {n++} END {print n + 0}' "$TMPD/uolog")
+          got="$got $j(job $id)=$c"
+          [ -n "$id" ] && [ "$c" = 1 ] || ok=0
+        done
+        verdict K106c "$ok" "K8SJKS/K8SPKCS12 Add that replaced an alias with overwrite=false wrote AUDIT keystore_alias_replaced" \
+          "one record for each of the K106a and K106b jobs" "records:$got"
+      fi
       # log line: <date> <time> <jobguid> <jobhistoryid> <logger> [Level] - message   (messages are never printed)
-      noise=$(awk 'NR == FNR {ids[$1] = 1; next}
-                   ($4 in ids) && $5 ~ /^Keyfactor\.Extensions\.Orchestrator\.K8S/ && ($6 == "[Error]" || $6 == "[Warn]") {n++; c[$5 " " $6]++}
-                   END {print n + 0; for (k in c) print "  " c[k] "x " k}' "$TMPD/okids" "$TMPD/uolog")
-      n=$(printf '%s\n' "$noise" | head -1)
+      # The pattern goes through the environment: awk -v would interpret its backslashes.
+      noise=$(K108_ACTIONABLE=$K108_ACTIONABLE awk 'BEGIN {ok_re = ENVIRON["K108_ACTIONABLE"]}
+                   NR == FNR {ids[$1] = 1; next}
+                   ($4 in ids) && $5 ~ /^Keyfactor\.Extensions\.Orchestrator\.K8S/ && ($6 == "[Error]" || $6 == "[Warn]") {
+                     msg = substr($0, index($0, "] - ") + 4)
+                     if ($6 == "[Warn]" && msg ~ ok_re) { a++; next }
+                     n++; c[$5 " " $6]++
+                   }
+                   END {print n + 0; print a + 0; for (k in c) print "  " c[k] "x " k}' "$TMPD/okids" "$TMPD/uolog")
+      n=$(printf '%s\n' "$noise" | sed -n 1p); allowed=$(printf '%s\n' "$noise" | sed -n 2p)
       # A container log is rotated by size. When it no longer reaches back to the run's first
-      # successful job, "0 lines" proves nothing (it would report XPASS for a bug that is still there).
+      # successful job, "0 lines" proves nothing.
       first=$(sort -n "$TMPD/okids" | head -1)
       if [ "$n" = 0 ] && ! awk -v id="$first" '$4 == id {found = 1; exit} END {exit !found}' "$TMPD/uolog"; then
         skip K108 "log noise on successful jobs" "the UO log does not reach back to the run's first successful job ($first); it was probably rotated. Use a log source with the full history"
       else
-        verdict K108 "$([ "$n" = 0 ] && echo 1 || echo 0)" "no Error/Warn log lines from the extension for successful jobs" \
-          "0 lines" "$n line(s); top sources: $(printf '%s\n' "$noise" | sed 1d | sort -rn | head -5 | csv)" 108
+        verdict K108 "$([ "$n" = 0 ] && echo 1 || echo 0)" "no Error lines, and no Warn lines but actionable ones, from the extension for successful jobs" \
+          "0 lines (actionable warnings are not counted)" "$n line(s) ($allowed actionable warning(s) not counted); top sources: $(printf '%s\n' "$noise" | sed 1,2d | sort -rn | head -5 | csv)"
       fi
     fi
   fi

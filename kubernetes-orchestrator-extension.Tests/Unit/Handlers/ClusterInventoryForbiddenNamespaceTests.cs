@@ -20,6 +20,7 @@ using Microsoft.Extensions.Logging;
 using Moq;
 using Xunit;
 using ClusterInventory = Keyfactor.Extensions.Orchestrator.K8S.Jobs.StoreTypes.K8SCluster.Inventory;
+using IncompleteInventoryException = Keyfactor.Extensions.Orchestrator.K8S.Jobs.IncompleteInventoryException;
 using KeyType = Keyfactor.Orchestrators.K8S.Tests.Helpers.CertificateTestHelper.KeyType;
 
 namespace Keyfactor.Orchestrators.K8S.Tests.Unit.Handlers;
@@ -27,8 +28,9 @@ namespace Keyfactor.Orchestrators.K8S.Tests.Unit.Handlers;
 /// <summary>
 /// A namespace where the service account may not list secrets (403) must not fail the whole K8SCluster inventory:
 /// it is skipped, the other namespaces are inventoried, and the job reports a Warning naming it. If no namespace can
-/// be listed, the job still fails (an empty submission would mark every certificate as removed). K8SNS inventory,
-/// whose only namespace is the forbidden one, still fails.
+/// be listed, or the namespaces that can be listed hold no certificates, the job fails without submitting (an empty
+/// submission would mark every certificate as removed). K8SNS inventory, whose only namespace is the forbidden one,
+/// still fails.
 /// </summary>
 public class ClusterInventoryForbiddenNamespaceTests
 {
@@ -91,20 +93,51 @@ public class ClusterInventoryForbiddenNamespaceTests
     }
 
     [Fact]
-    public void ClusterHandler_OnlyAnEmptyNamespaceListable_LeadsWithNoCertificatesWarning()
+    public void ClusterHandler_OnlyAnEmptyNamespaceListable_ThrowsInsteadOfReturningAnEmptyInventory()
     {
         // Namespace-scoped service account: it can list only "default", which holds no certificates.
         var kube = MockedKubeClientFactory.Create(Secrets(), namespaces: new[] { "default" },
             forbiddenSecretListNamespaces: new[] { "app-a", "kube-system", "app-b" });
         var handler = new ClusterSecretHandler(kube.Client, new Mock<ILogger>().Object, Context("app-a"));
 
-        Assert.Empty(handler.GetInventoryEntries(1));
+        var ex = Assert.Throws<IncompleteInventoryException>(() => handler.GetInventoryEntries(1));
 
-        Assert.Equal(2, handler.InventoryWarnings.Count);
-        var first = handler.InventoryWarnings[0];
-        Assert.StartsWith("No certificates were inventoried", first);
-        Assert.Contains("only 1 of 4 namespace(s) (default)", first);
-        Assert.Contains("namespace-scoped", first);
+        Assert.StartsWith("Inventory was not submitted", ex.Message);
+        Assert.Contains("3 of 4 namespace(s) (app-a, kube-system, app-b)", ex.Message);
+        Assert.Contains("the 1 it could list (default)", ex.Message);
+        Assert.Contains("namespace-scoped", ex.Message);
+    }
+
+    [Fact]
+    public void ClusterHandler_ListableNamespaceHoldsOnlyCertlessSecrets_Throws()
+    {
+        // The listable namespace is not empty: it holds an Opaque secret with application credentials and no
+        // certificate. That secret still yields an inventory entry, but nothing would be submitted for it.
+        var secrets = Secrets();
+        secrets.Add(MockedKubeClientFactory.Secret("team-a", "app-credentials", "Opaque",
+            new Dictionary<string, byte[]> { ["username"] = Encoding.UTF8.GetBytes("svc") }));
+        var kube = MockedKubeClientFactory.Create(secrets,
+            forbiddenSecretListNamespaces: new[] { "app-a", "kube-system", "app-b" });
+        var handler = new ClusterSecretHandler(kube.Client, new Mock<ILogger>().Object, Context("app-a"));
+
+        var ex = Assert.Throws<IncompleteInventoryException>(() => handler.GetInventoryEntries(1));
+
+        Assert.Contains("the 1 it could list (team-a)", ex.Message);
+    }
+
+    [Fact]
+    public void ClusterHandler_CertlessSecretsButNoForbiddenNamespace_ReturnsWithoutWarnings()
+    {
+        // A fully readable cluster that simply holds no certificates is a legitimate empty inventory.
+        var kube = MockedKubeClientFactory.Create(new[]
+        {
+            MockedKubeClientFactory.Secret("team-a", "app-credentials", "Opaque",
+                new Dictionary<string, byte[]> { ["username"] = Encoding.UTF8.GetBytes("svc") })
+        });
+        var handler = new ClusterSecretHandler(kube.Client, new Mock<ILogger>().Object, Context("team-a"));
+
+        Assert.DoesNotContain(handler.GetInventoryEntries(1), e => e.Certificates.Count > 0);
+        Assert.Empty(handler.InventoryWarnings);
     }
 
     [Fact]
@@ -204,22 +237,23 @@ public class ClusterInventoryForbiddenNamespaceTests
     }
 
     [Fact]
-    public void ClusterInventoryJob_OnlyAnEmptyNamespaceListable_CompletesWithWarningMessage()
+    public void ClusterInventoryJob_OnlyAnEmptyNamespaceListable_FailsWithoutSubmitting()
     {
-        var submitted = new List<CurrentInventoryItem>();
+        var submitted = false;
 
-        // "default" exists but holds no secrets, so it is the only namespace that can be listed.
+        // "default" exists but holds no secrets, so it is the only namespace that can be listed. Submitting the
+        // resulting empty inventory would make Command remove every certificate of the store.
         var job = new FakeClusterInventory(Secrets(), "app-a", "kube-system", "app-b") { Namespaces = new[] { "default" } };
         var result = job
-            .ProcessJob(Config(), items =>
+            .ProcessJob(Config(), _ =>
             {
-                submitted.AddRange(items);
+                submitted = true;
                 return true;
             });
 
-        Assert.Equal(OrchestratorJobStatusJobResult.Warning, result.Result);
-        Assert.StartsWith("No certificates were inventoried", result.FailureMessage);
-        Assert.Empty(submitted);
+        Assert.Equal(OrchestratorJobStatusJobResult.Failure, result.Result);
+        Assert.StartsWith("Inventory was not submitted", result.FailureMessage);
+        Assert.False(submitted);
     }
 
     [Fact]

@@ -31,7 +31,8 @@ namespaces. Namespace names are trimmed and `all` is case-insensitive. If left b
 - `Directories to ignore` - comma separated list of namespaces to exclude from the discovery results. Applies to every
   namespace in `Directories to search`, including when it is `all`. Namespace names are trimmed and compared case-insensitively.
   Ignored namespaces are skipped before anything is listed in them, so the service account does not need permission to
-  list secrets there (for example `kube-system`).
+  list secrets there (for example `kube-system`). Keep the value at 500 characters or fewer: Keyfactor Command 26.x
+  passes only the first 500 characters to the orchestrator (see the Discovery section).
 
 Only `Opaque` secrets that contain at least one matching data key are discovered; other `Opaque` secrets are skipped. A data
 key matches when it equals an allowed key or ends with `.<allowed key>`, case-insensitively, so the default `jks` matches
@@ -45,11 +46,47 @@ the Kubernetes secret.
 - Valid Keys: `*.jks`
 - A data field whose name contains an allowed key (for example `jks-password` or `PfxPassword`) is still not read
   as a keystore when it is the field named by `PasswordFieldName` and the password is kept in this secret (no
-  `StorePasswordPath`).
-- When `StorePasswordPath` is set and that password secret does not exist, inventory and management jobs fail with
+  `StorePasswordPath`, or a `StorePasswordPath` that names this secret).
+- How the keystore password is chosen. The rule is that a keystore that opened before the upgrade, on 1.3.0 or on
+  2.0.x, keeps opening. These passwords are tried in order:
+  1. The configured Kubernetes source. With `StorePasswordPath` set, that is the `PasswordFieldName` field of that
+     password secret. With `PasswordIsK8SSecret` set to `true` and no `StorePasswordPath`, it is the `PasswordFieldName`
+     field of this secret. A missing or empty field is skipped with a warning. An empty value in the `StorePasswordPath`
+     secret is still tried last, so an existing keystore with an empty password keeps opening; a new keystore is
+     never written without a password when Command supplied one.
+  2. The store password supplied by Keyfactor Command.
+  3. Only when Command supplied no store password and no `StorePasswordPath` is set: the `PasswordFieldName` field of
+     this secret, even when `PasswordIsK8SSecret` is not set (as 1.3.0 did).
+
+  An existing keystore is opened with the first of these that works, and is saved again with that same password. When
+  it opens only with a later one, a warning names the one that worked; make the two sources agree to remove it. Each
+  such fallback is also recorded as `AUDIT store_password_fallback` (see "Audit log records"). Only a password failure
+  moves on to the next one. JKS and PKCS12 cannot tell a wrong password from a damaged or tampered keystore, so such a
+  keystore is tried with every candidate and then fails. A new keystore field added to a secret that already holds a
+  keystore gets that keystore's password. An empty `PasswordFieldName` means `password`. No job writes a password into
+  any secret.
+- A data field is read as a keystore when its name equals an allowed key or ends with `.<allowed key>`, ignoring
+  case (the rule discovery uses), or when the part of its name after the last `.` contains an allowed key. The
+  allowed keys are the `CertificateDataFieldName` entries plus the defaults, so a configured name that contains a
+  dot, such as `app.keystore`, is read. Before 2.0.2 such a field was never read.
+- **Planned change.** A future release will drop the second, looser rule and read only fields that match the
+  discovery rule. Until then nothing changes, but a field that is read only because of the looser rule is logged
+  with a Warning (`is read as a ... keystore only because its name contains an allowed key`). If that field is a
+  keystore, add its exact name to `CertificateDataFieldName` so it stays in the store's inventory after the change.
+- When `StorePasswordPath` is set and that password secret does not exist, the store password supplied by Command is
+  used and a warning is logged. If Command supplied no store password either, inventory and management jobs fail with
   a message naming the password secret. Nothing is submitted, so Command keeps the store's existing inventory.
 - A Management Add into an existing secret that has no data creates a new keystore in it. Inventory of such a secret
   fails with `secret is empty`.
+- A keystore created by Management (CreateIfMissing, or an Add to a secret that does not exist yet) is written to the
+  first `CertificateDataFieldName` entry that names a field, or to `keystore.jks` when there is none. An entry that is only
+  an extension (`jks`, or anything that starts with `.`) does not name a field, so a store with the default value keeps `keystore.jks`.
+  Before 2.0.2 it was always `keystore.jks`. An alias without a `<field>/` prefix goes to that field when the secret has
+  it, and otherwise to the secret's first keystore field.
+- An Add for an alias that is already in the keystore replaces it, even when the job's Overwrite flag is false, as
+  every release since 1.x did. The job then logs a Warning and writes `AUDIT keystore_alias_replaced` (see "Audit log
+  records"). Select Overwrite in Command to make the replacement explicit. `K8SSecret`, `K8STLSSecr` and `K8SNS`
+  refuse such an Add instead.
 
 ### Storepath Patterns
 - `<namespace_name>/<secret_name>`

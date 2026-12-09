@@ -116,6 +116,29 @@ Leave **Server Password blank** (select "No value" in the Command UI) for stores
 For full setup instructions, scripts, example kubeconfig files, and the UO deployment manifest for all
 three authentication methods, see the [service account setup guide](./scripts/kubernetes/README.md).
 
+### Certificate chains on Keyfactor Command 26.x: trust bundle required
+
+The extension does not build certificate chains itself. A store with `IncludeCertChain` set writes the chain that
+Keyfactor Command sends with the certificate:
+- for `K8SSecret`, `K8STLSSecr`, `K8SNS` and `K8SCluster`, the intermediate and root certificates go into `tls.crt`
+  (or into `ca.crt` with `SeparateChain`);
+- for `K8SJKS` and `K8SPKCS12`, they go into the chain of the keystore entry.
+
+Keyfactor Command 26.x sends that chain only when it can build it up to a **trusted** root. The root counts as trusted
+when it is in a **trust bundle**, or when Command can fetch the issuer certificates from the certificates' AIA
+(Authority Information Access) URLs. Having the intermediate and root certificates in the Command database is not
+enough on 26.x, although it was on 25.x.
+
+When Command cannot build the chain:
+- it sends the leaf certificate only, and the job still succeeds, so the secret or keystore holds just the leaf;
+- Command logs `Unable to build certificate chain. Processing will continue as though there is not one`.
+
+**On Keyfactor Command 26.x, add the root certificate of every CA whose certificates you deploy with their chain to a
+trust bundle.** On Command 26.2.2 the trust bundle did not need to be assigned to the certificate store.
+
+To check a certificate before you deploy it, download it from Command with its chain included. If the download fails
+with "Chain could not be built", an Add of that certificate carries the leaf only.
+
 ## Certificate Store Types
 
 To use the Kubernetes Universal Orchestrator extension, you **must** create the Certificate Store Types required for your use-case. This only needs to happen _once_ per Keyfactor Command instance.
@@ -470,8 +493,8 @@ the Keyfactor Command Portal
    | KubeSecretName | KubeSecretName | The name of the K8S secret object. | String |  | 🔲 Unchecked |
    | KubeSecretType | KubeSecretType | DEPRECATED: This property is deprecated and will be removed in a future release. The secret type is now automatically derived from the store type. This defaults to and must be `jks`. | String | jks | 🔲 Unchecked |
    | CertificateDataFieldName | CertificateDataFieldName | The field name to use when looking for certificate data in the K8S secret. | String |  | 🔲 Unchecked |
-   | PasswordFieldName | PasswordFieldName | The field name to use when looking for the JKS keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`. | String | password | 🔲 Unchecked |
-   | PasswordIsK8SSecret | PasswordIsK8SSecret | Indicates whether the password to the JKS keystore is stored in a separate K8S secret. | Bool | false | 🔲 Unchecked |
+   | PasswordFieldName | PasswordFieldName | The field name that holds the JKS keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret. | String | password | 🔲 Unchecked |
+   | PasswordIsK8SSecret | PasswordIsK8SSecret | Indicates whether the password to the JKS keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret. | Bool | false | 🔲 Unchecked |
    | IncludeCertChain | Include Certificate Chain | Will default to `true` if not set. If set to `false` only the leaf cert will be deployed. Note: If the certificate in Keyfactor Command does not have a private key, it will be sent in DER format (leaf certificate only), and the chain cannot be included regardless of this setting. | Bool | true | 🔲 Unchecked |
    | StorePasswordPath | StorePasswordPath | The path to the K8S secret object to use as the password to the JKS keystore. Example: `<namespace>/<secret_name>` | String |  | 🔲 Unchecked |
    | ServerUsername | Server Username | This should be no value or `kubeconfig` | Secret |  | 🔲 Unchecked |
@@ -510,14 +533,14 @@ the Keyfactor Command Portal
 
 
    ###### PasswordFieldName
-   The field name to use when looking for the JKS keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`.
+   The field name that holds the JKS keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret.
 
    ![K8SJKS Custom Field - PasswordFieldName](docsource/images/K8SJKS-custom-field-PasswordFieldName-dialog.svg)
    ![K8SJKS Custom Field - PasswordFieldName](docsource/images/K8SJKS-custom-field-PasswordFieldName-validation-options-dialog.svg)
 
 
    ###### PasswordIsK8SSecret
-   Indicates whether the password to the JKS keystore is stored in a separate K8S secret.
+   Indicates whether the password to the JKS keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret.
 
    ![K8SJKS Custom Field - PasswordIsK8SSecret](docsource/images/K8SJKS-custom-field-PasswordIsK8SSecret-dialog.svg)
    ![K8SJKS Custom Field - PasswordIsK8SSecret](docsource/images/K8SJKS-custom-field-PasswordIsK8SSecret-validation-options-dialog.svg)
@@ -788,8 +811,8 @@ the Keyfactor Command Portal
    | ---- | ------------ | ---- | --------------------- | -------- | ----------- |
    | IncludeCertChain | Include Certificate Chain | Will default to `true` if not set. If set to `false` only the leaf cert will be deployed. Note: If the certificate in Keyfactor Command does not have a private key, it will be sent in DER format (leaf certificate only), and the chain cannot be included regardless of this setting. | Bool | true | 🔲 Unchecked |
    | CertificateDataFieldName | CertificateDataFieldName |  | String | .p12 | ✅ Checked |
-   | PasswordFieldName | Password Field Name | The field name to use when looking for the PKCS12 keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`. | String | password | 🔲 Unchecked |
-   | PasswordIsK8SSecret | Password Is K8S Secret | Indicates whether the password to the PKCS12 keystore is stored in a separate K8S secret object. | Bool | false | 🔲 Unchecked |
+   | PasswordFieldName | Password Field Name | The field name that holds the PKCS12 keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret. | String | password | 🔲 Unchecked |
+   | PasswordIsK8SSecret | Password Is K8S Secret | Indicates whether the password to the PKCS12 keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret. | Bool | false | 🔲 Unchecked |
    | KubeNamespace | Kube Namespace | The K8S namespace to use to manage the K8S secret object. | String | default | 🔲 Unchecked |
    | KubeSecretName | Kube Secret Name | The name of the K8S secret object. | String |  | 🔲 Unchecked |
    | ServerUsername | Server Username | This should be no value or `kubeconfig` | Secret |  | 🔲 Unchecked |
@@ -816,14 +839,14 @@ the Keyfactor Command Portal
 
 
    ###### Password Field Name
-   The field name to use when looking for the PKCS12 keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`.
+   The field name that holds the PKCS12 keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret.
 
    ![K8SPKCS12 Custom Field - PasswordFieldName](docsource/images/K8SPKCS12-custom-field-PasswordFieldName-dialog.svg)
    ![K8SPKCS12 Custom Field - PasswordFieldName](docsource/images/K8SPKCS12-custom-field-PasswordFieldName-validation-options-dialog.svg)
 
 
    ###### Password Is K8S Secret
-   Indicates whether the password to the PKCS12 keystore is stored in a separate K8S secret object.
+   Indicates whether the password to the PKCS12 keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret.
 
    ![K8SPKCS12 Custom Field - PasswordIsK8SSecret](docsource/images/K8SPKCS12-custom-field-PasswordIsK8SSecret-dialog.svg)
    ![K8SPKCS12 Custom Field - PasswordIsK8SSecret](docsource/images/K8SPKCS12-custom-field-PasswordIsK8SSecret-validation-options-dialog.svg)
@@ -1388,12 +1411,24 @@ have specific keys in the Kubernetes secret.
   skipped and the other namespaces are inventoried. The job then completes with a **Warning** that names up to 10 of
   the skipped namespaces; every skipped namespace is logged as `AUDIT secret_list ... Outcome=FAILED:403`.
   Certificates in a skipped namespace are not part of that inventory, so Keyfactor Command no longer lists them for
-  this store. If no namespace can be listed at all, the job fails and nothing is submitted.
-  When the namespaces that could be listed hold no certificates, or most namespaces were skipped, the Warning starts
-  with a message saying so: the service account appears to be namespace-scoped. Grant it `list secrets` in every
-  namespace (a ClusterRole), or use `K8SNS` stores for the namespaces it can access.
+  this store.
+  The job **fails and nothing is submitted** when no namespace can be listed at all, and also when at least one
+  namespace was skipped and the namespaces that could be listed hold no certificates. An empty inventory would make
+  Keyfactor Command remove every certificate of the store, so Command's inventory is left unchanged instead.
+  When more namespaces were skipped than listed, the Warning starts with a message saying so. In both cases the
+  service account appears to be namespace-scoped: grant it `list secrets` in every namespace (a ClusterRole), or
+  use `K8SNS` stores for the namespaces it can access.
+  A namespace that is denied by design (for example `kube-system`) is skipped on every run. Once the namespaces that
+  can be listed hold no certificates, every inventory therefore fails, and Command keeps listing the certificates of
+  the last successful inventory. To clear them, grant the service account `list secrets` in that namespace, or replace
+  the `K8SCluster` store with `K8SNS` stores for the namespaces it can access.
 - A secret that cannot be read during inventory is left out and the job completes with a **Warning** naming up to 10
-  such secrets (the error details are in the orchestrator log). The same applies to `K8SNS` inventory.
+  such secrets (the error details are in the orchestrator log). If the secrets that could be read hold no
+  certificates, the job **fails and nothing is submitted** instead, because the secrets that could not be read may be
+  the ones holding the store's certificates. The same applies to `K8SNS` inventory.
+- A Management Create job (Command's "create the store if missing") creates nothing, because the store is the cluster
+  itself. It succeeds when the cluster answers (its namespaces can be listed). Before 2.0.2 the job failed with
+  `Invalid cluster alias format: ''`, and Command retried it every few minutes.
 
 ### Storepath Patterns
 - `<cluster_name>`
@@ -1507,11 +1542,47 @@ the Kubernetes secret.
 - Valid Keys: `*.jks`
 - A data field whose name contains an allowed key (for example `jks-password` or `PfxPassword`) is still not read
   as a keystore when it is the field named by `PasswordFieldName` and the password is kept in this secret (no
-  `StorePasswordPath`).
-- When `StorePasswordPath` is set and that password secret does not exist, inventory and management jobs fail with
+  `StorePasswordPath`, or a `StorePasswordPath` that names this secret).
+- How the keystore password is chosen. The rule is that a keystore that opened before the upgrade, on 1.3.0 or on
+  2.0.x, keeps opening. These passwords are tried in order:
+  1. The configured Kubernetes source. With `StorePasswordPath` set, that is the `PasswordFieldName` field of that
+     password secret. With `PasswordIsK8SSecret` set to `true` and no `StorePasswordPath`, it is the `PasswordFieldName`
+     field of this secret. A missing or empty field is skipped with a warning. An empty value in the `StorePasswordPath`
+     secret is still tried last, so an existing keystore with an empty password keeps opening; a new keystore is
+     never written without a password when Command supplied one.
+  2. The store password supplied by Keyfactor Command.
+  3. Only when Command supplied no store password and no `StorePasswordPath` is set: the `PasswordFieldName` field of
+     this secret, even when `PasswordIsK8SSecret` is not set (as 1.3.0 did).
+
+  An existing keystore is opened with the first of these that works, and is saved again with that same password. When
+  it opens only with a later one, a warning names the one that worked; make the two sources agree to remove it. Each
+  such fallback is also recorded as `AUDIT store_password_fallback` (see "Audit log records"). Only a password failure
+  moves on to the next one. JKS and PKCS12 cannot tell a wrong password from a damaged or tampered keystore, so such a
+  keystore is tried with every candidate and then fails. A new keystore field added to a secret that already holds a
+  keystore gets that keystore's password. An empty `PasswordFieldName` means `password`. No job writes a password into
+  any secret.
+- A data field is read as a keystore when its name equals an allowed key or ends with `.<allowed key>`, ignoring
+  case (the rule discovery uses), or when the part of its name after the last `.` contains an allowed key. The
+  allowed keys are the `CertificateDataFieldName` entries plus the defaults, so a configured name that contains a
+  dot, such as `app.keystore`, is read. Before 2.0.2 such a field was never read.
+- **Planned change.** A future release will drop the second, looser rule and read only fields that match the
+  discovery rule. Until then nothing changes, but a field that is read only because of the looser rule is logged
+  with a Warning (`is read as a ... keystore only because its name contains an allowed key`). If that field is a
+  keystore, add its exact name to `CertificateDataFieldName` so it stays in the store's inventory after the change.
+- When `StorePasswordPath` is set and that password secret does not exist, the store password supplied by Command is
+  used and a warning is logged. If Command supplied no store password either, inventory and management jobs fail with
   a message naming the password secret. Nothing is submitted, so Command keeps the store's existing inventory.
 - A Management Add into an existing secret that has no data creates a new keystore in it. Inventory of such a secret
   fails with `secret is empty`.
+- A keystore created by Management (CreateIfMissing, or an Add to a secret that does not exist yet) is written to the
+  first `CertificateDataFieldName` entry that names a field, or to `keystore.jks` when there is none. An entry that is only
+  an extension (`jks`, or anything that starts with `.`) does not name a field, so a store with the default value keeps `keystore.jks`.
+  Before 2.0.2 it was always `keystore.jks`. An alias without a `<field>/` prefix goes to that field when the secret has
+  it, and otherwise to the secret's first keystore field.
+- An Add for an alias that is already in the keystore replaces it, even when the job's Overwrite flag is false, as
+  every release since 1.x did. The job then logs a Warning and writes `AUDIT keystore_alias_replaced` (see "Audit log
+  records"). Select Overwrite in Command to make the replacement explicit. `K8SSecret`, `K8STLSSecr` and `K8SNS`
+  refuse such an Add instead.
 
 ### Storepath Patterns
 - `<namespace_name>/<secret_name>`
@@ -1554,8 +1625,8 @@ the certificate alias in the `jks` data store.
    | KubeSecretName | The name of the K8S secret object. |
    | KubeSecretType | DEPRECATED: This property is deprecated and will be removed in a future release. The secret type is now automatically derived from the store type. This defaults to and must be `jks`. |
    | CertificateDataFieldName | The field name to use when looking for certificate data in the K8S secret. |
-   | PasswordFieldName | The field name to use when looking for the JKS keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`. |
-   | PasswordIsK8SSecret | Indicates whether the password to the JKS keystore is stored in a separate K8S secret. |
+   | PasswordFieldName | The field name that holds the JKS keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret. |
+   | PasswordIsK8SSecret | Indicates whether the password to the JKS keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret. |
    | IncludeCertChain | Will default to `true` if not set. If set to `false` only the leaf cert will be deployed. Note: If the certificate in Keyfactor Command does not have a private key, it will be sent in DER format (leaf certificate only), and the chain cannot be included regardless of this setting. |
    | StorePasswordPath | The path to the K8S secret object to use as the password to the JKS keystore. Example: `<namespace>/<secret_name>` |
    | ServerUsername | This should be no value or `kubeconfig` |
@@ -1587,8 +1658,8 @@ the certificate alias in the `jks` data store.
    | Properties.KubeSecretName | The name of the K8S secret object. |
    | Properties.KubeSecretType | DEPRECATED: This property is deprecated and will be removed in a future release. The secret type is now automatically derived from the store type. This defaults to and must be `jks`. |
    | Properties.CertificateDataFieldName | The field name to use when looking for certificate data in the K8S secret. |
-   | Properties.PasswordFieldName | The field name to use when looking for the JKS keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`. |
-   | Properties.PasswordIsK8SSecret | Indicates whether the password to the JKS keystore is stored in a separate K8S secret. |
+   | Properties.PasswordFieldName | The field name that holds the JKS keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret. |
+   | Properties.PasswordIsK8SSecret | Indicates whether the password to the JKS keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret. |
    | Properties.IncludeCertChain | Will default to `true` if not set. If set to `false` only the leaf cert will be deployed. Note: If the certificate in Keyfactor Command does not have a private key, it will be sent in DER format (leaf certificate only), and the chain cannot be included regardless of this setting. |
    | Properties.StorePasswordPath | The path to the K8S secret object to use as the password to the JKS keystore. Example: `<namespace>/<secret_name>` |
    | Properties.ServerUsername | This should be no value or `kubeconfig` |
@@ -1667,9 +1738,15 @@ have specific keys in the Kubernetes secret.
 - Private key: a secret is reported as having a private key when `tls.key` (TLS) or one of `tls.key`, `key`,
   `private-key`, `key.pem`, `private-key.pem` (Opaque) is present.
 - A secret that cannot be read during inventory is left out, and the job completes with a **Warning** naming up to 10
-  such secrets (the error details are in the orchestrator log).
+  such secrets (the error details are in the orchestrator log). If the secrets that could be read hold no
+  certificates, the job **fails and nothing is submitted** instead: an empty inventory would make Keyfactor Command
+  remove every certificate of the store, and the secrets that could not be read may be the ones holding them.
 - If the store's namespace does not exist in the cluster, the job reports `Store not found` and submits an empty
   inventory. If the service account may not list secrets in the namespace (HTTP 403), the job fails.
+- A Management Create job (Command's "create the store if missing") creates nothing, because the store is the
+  namespace itself. It succeeds when the namespace exists, and fails with `Store not found: Kubernetes namespace
+  '<name>' does not exist in the cluster` when it does not. The orchestrator never creates a namespace. Before 2.0.2
+  the job failed with `Invalid namespace alias format: ''`, and Command retried it every few minutes.
 
 ### Storepath Patterns
 
@@ -1800,11 +1877,47 @@ the Kubernetes secret.
 - Valid Keys: `*.pfx`, `*.pkcs12`, `*.p12`
 - A data field whose name contains an allowed key (for example `jks-password` or `PfxPassword`) is still not read
   as a keystore when it is the field named by `PasswordFieldName` and the password is kept in this secret (no
-  `StorePasswordPath`).
-- When `StorePasswordPath` is set and that password secret does not exist, inventory and management jobs fail with
+  `StorePasswordPath`, or a `StorePasswordPath` that names this secret).
+- How the keystore password is chosen. The rule is that a keystore that opened before the upgrade, on 1.3.0 or on
+  2.0.x, keeps opening. These passwords are tried in order:
+  1. The configured Kubernetes source. With `StorePasswordPath` set, that is the `PasswordFieldName` field of that
+     password secret. With `PasswordIsK8SSecret` set to `true` and no `StorePasswordPath`, it is the `PasswordFieldName`
+     field of this secret. A missing or empty field is skipped with a warning. An empty value in the `StorePasswordPath`
+     secret is still tried last, so an existing keystore with an empty password keeps opening; a new keystore is
+     never written without a password when Command supplied one.
+  2. The store password supplied by Keyfactor Command.
+  3. Only when Command supplied no store password and no `StorePasswordPath` is set: the `PasswordFieldName` field of
+     this secret, even when `PasswordIsK8SSecret` is not set (as 1.3.0 did).
+
+  An existing keystore is opened with the first of these that works, and is saved again with that same password. When
+  it opens only with a later one, a warning names the one that worked; make the two sources agree to remove it. Each
+  such fallback is also recorded as `AUDIT store_password_fallback` (see "Audit log records"). Only a password failure
+  moves on to the next one. JKS and PKCS12 cannot tell a wrong password from a damaged or tampered keystore, so such a
+  keystore is tried with every candidate and then fails. A new keystore field added to a secret that already holds a
+  keystore gets that keystore's password. An empty `PasswordFieldName` means `password`. No job writes a password into
+  any secret.
+- A data field is read as a keystore when its name equals an allowed key or ends with `.<allowed key>`, ignoring
+  case (the rule discovery uses), or when the part of its name after the last `.` contains an allowed key. The
+  allowed keys are the `CertificateDataFieldName` entries plus the defaults, so a configured name that contains a
+  dot, such as `app.keystore`, is read. Before 2.0.2 such a field was never read.
+- **Planned change.** A future release will drop the second, looser rule and read only fields that match the
+  discovery rule. Until then nothing changes, but a field that is read only because of the looser rule is logged
+  with a Warning (`is read as a ... keystore only because its name contains an allowed key`). If that field is a
+  keystore, add its exact name to `CertificateDataFieldName` so it stays in the store's inventory after the change.
+- When `StorePasswordPath` is set and that password secret does not exist, the store password supplied by Command is
+  used and a warning is logged. If Command supplied no store password either, inventory and management jobs fail with
   a message naming the password secret. Nothing is submitted, so Command keeps the store's existing inventory.
 - A Management Add into an existing secret that has no data creates a new keystore in it. Inventory of such a secret
   fails with `secret is empty`.
+- A keystore created by Management (CreateIfMissing, or an Add to a secret that does not exist yet) is written to the
+  first `CertificateDataFieldName` entry that names a field, or to `keystore.pfx` when there is none. An entry that is only
+  an extension (`pfx`, `p12`, `pkcs12`, or anything that starts with `.`, such as the store type default `.p12`) does not name a field, so a store with the default value keeps `keystore.pfx`.
+  Before 2.0.2 it was always `keystore.pfx`. An alias without a `<field>/` prefix goes to that field when the secret has
+  it, and otherwise to the secret's first keystore field.
+- An Add for an alias that is already in the keystore replaces it, even when the job's Overwrite flag is false, as
+  every release since 1.x did. The job then logs a Warning and writes `AUDIT keystore_alias_replaced` (see "Audit log
+  records"). Select Overwrite in Command to make the replacement explicit. `K8SSecret`, `K8STLSSecr` and `K8SNS`
+  refuse such an Add instead.
 
 ### Storepath Patterns
 
@@ -1846,8 +1959,8 @@ the certificate alias in the `pkcs12` data store.
    | Orchestrator | Select an approved orchestrator capable of managing `K8SPKCS12` certificates. Specifically, one with the `K8SPKCS12` capability. |
    | IncludeCertChain | Will default to `true` if not set. If set to `false` only the leaf cert will be deployed. Note: If the certificate in Keyfactor Command does not have a private key, it will be sent in DER format (leaf certificate only), and the chain cannot be included regardless of this setting. |
    | CertificateDataFieldName |  |
-   | PasswordFieldName | The field name to use when looking for the PKCS12 keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`. |
-   | PasswordIsK8SSecret | Indicates whether the password to the PKCS12 keystore is stored in a separate K8S secret object. |
+   | PasswordFieldName | The field name that holds the PKCS12 keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret. |
+   | PasswordIsK8SSecret | Indicates whether the password to the PKCS12 keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret. |
    | KubeNamespace | The K8S namespace to use to manage the K8S secret object. |
    | KubeSecretName | The name of the K8S secret object. |
    | ServerUsername | This should be no value or `kubeconfig` |
@@ -1879,8 +1992,8 @@ the certificate alias in the `pkcs12` data store.
    | Orchestrator | Select an approved orchestrator capable of managing `K8SPKCS12` certificates. Specifically, one with the `K8SPKCS12` capability. |
    | Properties.IncludeCertChain | Will default to `true` if not set. If set to `false` only the leaf cert will be deployed. Note: If the certificate in Keyfactor Command does not have a private key, it will be sent in DER format (leaf certificate only), and the chain cannot be included regardless of this setting. |
    | Properties.CertificateDataFieldName |  |
-   | Properties.PasswordFieldName | The field name to use when looking for the PKCS12 keystore password in the K8S secret. This is either the field name to look at on the same secret, or if `PasswordIsK8SSecret` is set to `true`, the field name to look at on the secret specified in `StorePasswordPath`. |
-   | Properties.PasswordIsK8SSecret | Indicates whether the password to the PKCS12 keystore is stored in a separate K8S secret object. |
+   | Properties.PasswordFieldName | The field name that holds the PKCS12 keystore password. When `StorePasswordPath` is set, the field is read from that secret; otherwise, when `PasswordIsK8SSecret` is `true`, it is read from the keystore's own secret. |
+   | Properties.PasswordIsK8SSecret | Indicates whether the password to the PKCS12 keystore is stored in a K8S secret instead of being supplied by Keyfactor Command: in the `PasswordFieldName` field of the keystore's own secret or, when `StorePasswordPath` is set, of that separate secret. |
    | Properties.KubeNamespace | The K8S namespace to use to manage the K8S secret object. |
    | Properties.KubeSecretName | The name of the K8S secret object. |
    | Properties.ServerUsername | This should be no value or `kubeconfig` |
@@ -2186,6 +2299,17 @@ The Kubernetes Orchestrator Extension supports certificate discovery jobs.  This
    ![discover_server_password.png](./docs/screenshots/discovery/discover_server_password.png)
 5. Click the "Save" button and wait for the Orchestrator to run the job. This may take some time depending on the number of certificates in the store and the Orchestrator's check-in schedule.
 
+**Keep `Directories to ignore` at 500 characters or fewer** (commas included):
+- **Keyfactor Command 26.x** accepts a longer value but passes only the first 500 characters to the orchestrator, and
+  drops the rest without an error. The namespaces after the cut are searched. If the service account may not list
+  secrets in one of them, the discovery job fails with `Forbidden`.
+- **Keyfactor Command 25.x** stores at most 512 characters. Scheduling a job with a longer value fails with "Keyfactor
+  encountered an error processing the request".
+
+To exclude many namespaces, name the namespaces to search in `Directories to search` instead of using `all` with a long
+ignore list, or split the discovery into several jobs. On 25.x, `Directories to search` is also stored in at most 512
+characters; its limit on 26.x has not been measured.
+
 <details><summary>K8SJKS</summary>
 ### K8SJKS Discovery Job
 
@@ -2199,7 +2323,8 @@ namespaces. Namespace names are trimmed and `all` is case-insensitive. If left b
 - `Directories to ignore` - comma separated list of namespaces to exclude from the discovery results. Applies to every
   namespace in `Directories to search`, including when it is `all`. Namespace names are trimmed and compared case-insensitively.
   Ignored namespaces are skipped before anything is listed in them, so the service account does not need permission to
-  list secrets there (for example `kube-system`).
+  list secrets there (for example `kube-system`). Keep the value at 500 characters or fewer: Keyfactor Command 26.x
+  passes only the first 500 characters to the orchestrator (see the Discovery section).
 
 Only `Opaque` secrets that contain at least one matching data key are discovered; other `Opaque` secrets are skipped. A data
 key matches when it equals an allowed key or ends with `.<allowed key>`, case-insensitively, so the default `jks` matches
@@ -2221,7 +2346,8 @@ For discovery of `K8SNS` stores you can use the following params to select which
 - `Directories to ignore` - comma separated list of namespaces to exclude from the discovery results. Applies to every
   namespace in `Directories to search`, including when it is `all`. Namespace names are trimmed and compared case-insensitively.
   Ignored namespaces are skipped before anything is listed in them, so the service account does not need permission to
-  list secrets there (for example `kube-system`).
+  list secrets there (for example `kube-system`). Keep the value at 500 characters or fewer: Keyfactor Command 26.x
+  passes only the first 500 characters to the orchestrator (see the Discovery section).
 
 Every namespace matched by `Directories to search` (and not ignored) is returned, whether or not it currently contains
 any certificate secrets. Secret-level filters such as `File name patterns to match` do not apply to `K8SNS` discovery.
@@ -2240,7 +2366,8 @@ For discovery of `K8SPKCS12` stores you can use the following params to filter t
 - `Directories to ignore` - comma separated list of namespaces to exclude from the discovery results. Applies to every
   namespace in `Directories to search`, including when it is `all`. Namespace names are trimmed and compared case-insensitively.
   Ignored namespaces are skipped before anything is listed in them, so the service account does not need permission to
-  list secrets there (for example `kube-system`).
+  list secrets there (for example `kube-system`). Keep the value at 500 characters or fewer: Keyfactor Command 26.x
+  passes only the first 500 characters to the orchestrator (see the Discovery section).
 
 Only `Opaque` secrets that contain at least one matching data key are discovered; other `Opaque` secrets are skipped. A data
 key matches when it equals an allowed key or ends with `.<allowed key>`, case-insensitively, so the default `pfx` matches
@@ -2257,7 +2384,8 @@ For discovery of `K8SSecret` stores you can use the following params to filter t
 - `Directories to ignore` - comma separated list of namespaces to exclude from the discovery results. Applies to every
   namespace in `Directories to search`, including when it is `all`. Namespace names are trimmed and compared case-insensitively.
   Ignored namespaces are skipped before anything is listed in them, so the service account does not need permission to
-  list secrets there (for example `kube-system`).
+  list secrets there (for example `kube-system`). Keep the value at 500 characters or fewer: Keyfactor Command 26.x
+  passes only the first 500 characters to the orchestrator (see the Discovery section).
 
 An `Opaque` secret is discovered only when it contains a data key that `K8SSecret` inventory reads as a certificate.
 Keys are matched exactly and case-sensitively: `tls.crt`, `certificate`, `cert`, `crt`, `cert.pem`, `certificate.pem`.
@@ -2281,7 +2409,8 @@ For discovery of `K8STLSSecr` stores you can use the following params to filter 
 - `Directories to ignore` - comma separated list of namespaces to exclude from the discovery results. Applies to every
   namespace in `Directories to search`, including when it is `all`. Namespace names are trimmed and compared case-insensitively.
   Ignored namespaces are skipped before anything is listed in them, so the service account does not need permission to
-  list secrets there (for example `kube-system`).
+  list secrets there (for example `kube-system`). Keep the value at 500 characters or fewer: Keyfactor Command 26.x
+  passes only the first 500 characters to the orchestrator (see the Discovery section).
 
 Only secrets of type `kubernetes.io/tls` that contain a non-empty `tls.crt` are discovered. `tls.key` is not required: a
 secret with `tls.crt` but no `tls.key` (a certificate-only TLS secret) is discovered and inventoried with its
@@ -2324,15 +2453,39 @@ Job inputs received from Command: JobId=... JobHistoryId=... Capability='CertSto
 
 ### Audit log records
 
-Secret access is logged at `Information` level as single-line `AUDIT` records. Every record carries the Keyfactor Command `JobHistoryId` of the job that made the call, so records from jobs that run at the same time can be told apart and correlated with Command:
+Secret access is logged at `Information` level as single-line `AUDIT` records, all written to one logger named `Keyfactor.Extensions.Orchestrator.K8S.Audit`. Every record carries the Keyfactor Command `JobHistoryId` of the job that made the call, so records from jobs that run at the same time can be told apart and correlated with Command:
 
 - `AUDIT store_access: JobType=... Capability=... StorePath=... Namespace=... SecretName=... JobHistoryId=... Outcome=...` at the start and end of every Inventory, Management and Discovery job. `Outcome` is `STARTED`, then `COMPLETED`, `WARNING` or `FAILED`, matching the result reported to Command. A job that fails while it is being initialized (for example an unusable kubeconfig), before any secret is accessed, writes only the `FAILED` record.
 - `AUDIT secret_read: SecretName=... Namespace=... Found=... JobHistoryId=... Outcome=...`, `AUDIT secret_write: Operation=CREATE|UPDATE SecretName=... Namespace=... JobHistoryId=... Outcome=...` and `AUDIT secret_delete: SecretName=... Namespace=... JobHistoryId=... Outcome=...` for each secret read, written or deleted, for every store type (including the `K8SJKS`/`K8SPKCS12` keystore secret and a buddy password secret).
 - `AUDIT secret_list: Namespace=... Count=... JobHistoryId=... Outcome=...` for each list call on a namespace's secrets (`K8SCluster`/`K8SNS` inventory and discovery). A list returns the data of every secret in the namespace, so it is recorded like a read.
 - `K8SCluster`/`K8SNS` inventory also writes one `AUDIT secret_read: ... Source=LIST ...` record for each secret it inventories from a list response.
+- `AUDIT store_password_fallback: StorePath=... Namespace=... SecretName=... Configured=... Used=... Reason=... JobHistoryId=... Outcome=FALLBACK` is written when a `K8SJKS`/`K8SPKCS12` keystore is opened, or written, with a password other than the configured one.
+  - `Reason` is one of: `WRONG_PASSWORD` (the configured password did not open the keystore), `PASSWORD_SECRET_NOT_FOUND`, `PASSWORD_FIELD_MISSING` or `PASSWORD_FIELD_EMPTY`.
+  - `Configured` and `Used` are source labels, never a password: `StorePasswordPath(<namespace>/<name>).<field>`, `KeystoreSecret.<field>` or `CommandStorePassword`.
+  - The job still reports success to Command, so this record is the trace that, for example, a rotated password source did not take effect.
+- `AUDIT keystore_alias_replaced: StorePath=... Namespace=... SecretName=... Field=... Alias=... Overwrite=false JobHistoryId=... Outcome=REPLACED` is written when a `K8SJKS`/`K8SPKCS12` Add replaced an alias that was already in the keystore although the job's Overwrite flag was false. The job reports success; the record shows that a certificate was replaced without Overwrite being selected.
 - `AUDIT discovery_scope: JobHistoryId=... Namespaces=... Ignored=...` once a discovery job has resolved which namespaces to search, before any secret is listed (a job that fails before that, e.g. on invalid settings, has only its `store_access` records), because the `store_access` record of a discovery job carries the default namespace rather than the namespaces searched.
 
-Records are written after the Kubernetes API call returns. `Outcome` is `SUCCESS`, `NOT_FOUND` (a read of a secret that does not exist), or `FAILED:<HTTP status>` / `FAILED:<error type>` for a call that failed, so a denied or failed attempt is recorded and never looks like a completed change. A call that is retried after a connection error leaves one record per attempt. Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.
+Records are written after the Kubernetes API call returns. `Outcome` is `SUCCESS`, `NOT_FOUND` (a read of a secret that does not exist), or `FAILED:<HTTP status>` / `FAILED:<error type>` for a call that failed, so a denied or failed attempt is recorded and never looks like a completed change. A create, update or delete (`secret_write`, `secret_delete`) also writes a record with `Outcome=STARTED` immediately before the call, so a change that reached the cluster is on record even if the orchestrator stops before the outcome record is written. A `STARTED` record with no outcome record after it for the same job means the result of that change is unknown. A call that is retried after a connection error leaves one record per attempt. Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.
+
+The extension writes these records; whether they are kept is decided by the Universal Orchestrator's logging configuration:
+
+- The `Keyfactor.Extensions.Orchestrator.K8S.Audit` logger must stay enabled at `Info`. A logging rule that raises the level of this logger, or of all loggers, to `Warn` or above drops every audit record, with no other sign that it happened.
+- All audit records share that one logger name, so they can be kept at `Info` and sent to a separately retained target whatever level the rest of the extension logs at. For example, in the orchestrator's NLog configuration:
+
+  ```xml
+  <targets>
+    <target name="k8sAudit" xsi:type="File"
+            fileName="${basedir}/logs/k8s-audit.log"
+            archiveEvery="Day" maxArchiveFiles="400" />
+  </targets>
+  <rules>
+    <!-- Independent of the level set for other loggers. Add final="true" to keep these records out of the main log. -->
+    <logger name="Keyfactor.Extensions.Orchestrator.K8S.Audit" minlevel="Info" writeTo="k8sAudit" />
+  </rules>
+  ```
+
+  Adapt the target, path and retention to your environment. Protecting the records against modification is a property of where they are sent (for example a forwarder to a SIEM or write-once storage), not of the extension.
 
 ### "Certificate data is a PKCS12/PFX file but could not be decrypted" (or "could not be loaded")
 

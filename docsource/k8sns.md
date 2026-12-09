@@ -16,7 +16,8 @@ For discovery of `K8SNS` stores you can use the following params to select which
 - `Directories to ignore` - comma separated list of namespaces to exclude from the discovery results. Applies to every
   namespace in `Directories to search`, including when it is `all`. Namespace names are trimmed and compared case-insensitively.
   Ignored namespaces are skipped before anything is listed in them, so the service account does not need permission to
-  list secrets there (for example `kube-system`).
+  list secrets there (for example `kube-system`). Keep the value at 500 characters or fewer: Keyfactor Command 26.x
+  passes only the first 500 characters to the orchestrator (see the Discovery section).
 
 Every namespace matched by `Directories to search` (and not ignored) is returned, whether or not it currently contains
 any certificate secrets. Secret-level filters such as `File name patterns to match` do not apply to `K8SNS` discovery.
@@ -35,9 +36,15 @@ have specific keys in the Kubernetes secret.
 - Private key: a secret is reported as having a private key when `tls.key` (TLS) or one of `tls.key`, `key`,
   `private-key`, `key.pem`, `private-key.pem` (Opaque) is present.
 - A secret that cannot be read during inventory is left out, and the job completes with a **Warning** naming up to 10
-  such secrets (the error details are in the orchestrator log).
+  such secrets (the error details are in the orchestrator log). If the secrets that could be read hold no
+  certificates, the job **fails and nothing is submitted** instead: an empty inventory would make Keyfactor Command
+  remove every certificate of the store, and the secrets that could not be read may be the ones holding them.
 - If the store's namespace does not exist in the cluster, the job reports `Store not found` and submits an empty
   inventory. If the service account may not list secrets in the namespace (HTTP 403), the job fails.
+- A Management Create job (Command's "create the store if missing") creates nothing, because the store is the
+  namespace itself. It succeeds when the namespace exists, and fails with `Store not found: Kubernetes namespace
+  '<name>' does not exist in the cluster` when it does not. The orchestrator never creates a namespace. Before 2.0.2
+  the job failed with `Invalid namespace alias format: ''`, and Command retried it every few minutes.
 
 ### Storepath Patterns
 
