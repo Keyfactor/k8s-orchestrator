@@ -60,6 +60,16 @@ case ${MOCK_CURL:-down} in
                                      else printf '[{"Id":7,"Name":"e2e-selftest-test-pki"},{"Id":8,"Name":"someone-else"}]' > "$out"; fi; printf '200' ;;
               *) printf '[]' > "$out"; printf '200' ;;
             esac ;;
+  # Command before 26.x: an empty lab without a /TrustBundles endpoint (HTTP 404)
+  tb404)    case "$method $url" in
+              *"/TrustBundles"*) printf '{"Message":"Not Found"}' > "$out"; printf '404' ;;
+              *) printf '[]' > "$out"; printf '200' ;;
+            esac ;;
+  # the trust bundle list is refused (HTTP 403); everything else is an empty lab
+  tb403)    case "$method $url" in
+              *"/TrustBundles"*) printf '{"Message":"Forbidden"}' > "$out"; printf '403' ;;
+              *) printf '[]' > "$out"; printf '200' ;;
+            esac ;;
 esac
 EOF
 cat > "$T/bin/kubectl" <<'EOF'
@@ -111,6 +121,17 @@ if [ "$RC" -eq 0 ] && grep -q 'cleanup verified' "$T/out" \
    && ! grep -q 'TrustBundles/8' "$MOCK_LOG"; then
   ok "cleanup deletes the run's trust bundle (and only that one), then verifies it is gone"
 else fail "cleanup must delete trust bundle 7 only (exit $RC)"; grep TrustBundles "$MOCK_LOG" | sed 's/^/        /'; fi
+
+run_cleanup tb404 ok
+if [ "$RC" -eq 0 ] && grep -q 'cleanup verified' "$T/out" && ! grep -q 'DELETE .*/TrustBundles' "$MOCK_LOG"; then
+  ok "cleanup on a Command without trust bundles (HTTP 404, before 26.x) treats it as none and verifies"
+else fail "cleanup must treat a /TrustBundles 404 as no bundle (exit $RC)"; tail -5 "$T/out" | sed 's/^/        /'; fi
+
+expect_cleanup_fails "trust bundle list refused (HTTP 403)"  tb403  ok
+run_cleanup tb403 ok E2E_CHAIN_CHECK=off
+if [ "$RC" -eq 0 ] && grep -q 'cleanup verified' "$T/out" && ! grep -q '/TrustBundles' "$MOCK_LOG"; then
+  ok "cleanup with E2E_CHAIN_CHECK=off and no bundle recorded skips the trust bundle step"
+else fail "cleanup with E2E_CHAIN_CHECK=off must not need the trust bundle API (exit $RC)"; tail -5 "$T/out" | sed 's/^/        /'; fi
 
 expect_cleanup_fails "Command unreachable (HTTP 000)"        down   ok
 expect_cleanup_fails "Command answers HTTP 500"              http500 ok

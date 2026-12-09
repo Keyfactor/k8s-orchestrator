@@ -212,6 +212,26 @@ public class KeystorePasswordInSameSecretTests
 
         var warning = Assert.Single(log.Warnings);
         Assert.Contains("PasswordIsK8SSecret is set without a StorePasswordPath", warning);
+        Assert.Contains("is missing", warning);
+    }
+
+    [Fact]
+    public void Jks_PasswordIsK8SSecret_FieldEmpty_FallsBackToTheCommandPassword_AndSaysEmpty()
+    {
+        // An empty field is treated like a missing one (the store keeps working with the Command password),
+        // but the warning must not claim the field does not exist.
+        var data = new Dictionary<string, byte[]>
+        {
+            ["keystore.jks"] = Jks(CommandPw),
+            ["password"] = Array.Empty<byte>()
+        };
+        var log = new CapturingLogger();
+
+        Assert.Single(InventoryJks(data, Context(true, "password"), log));
+
+        var warning = Assert.Single(log.Warnings);
+        Assert.Contains("'password' field (PasswordFieldName)", warning);
+        Assert.Contains("is empty", warning);
     }
 
     [Fact]

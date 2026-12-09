@@ -212,13 +212,16 @@ public abstract class SecretHandlerBase : ISecretHandler
             }
 
             // Not an error: a store that worked with the Command-supplied password keeps working. A secret that
-            // does not exist yet (new store) has nothing to read, so that case is not worth a warning.
+            // does not exist yet (new store) has nothing to read, so that case is not worth a warning. An EMPTY
+            // field is treated like a missing one here (unlike the StorePasswordPath secret above, whose empty
+            // value is used as an empty password); the warning says which of the two it was.
             if (secret != null)
                 Logger.LogWarning(
-                    "PasswordIsK8SSecret is set without a StorePasswordPath, but secret '{Namespace}/{Name}' has no " +
-                    "'{Field}' field (PasswordFieldName); using the store password supplied by Command",
-                    LogEscaping.Escape(Context.KubeNamespace), LogEscaping.Escape(Context.KubeSecretName),
-                    LogEscaping.Escape(fieldName));
+                    "PasswordIsK8SSecret is set without a StorePasswordPath, but the '{Field}' field (PasswordFieldName) " +
+                    "of secret '{Namespace}/{Name}' is {State}; using the store password supplied by Command",
+                    LogEscaping.Escape(fieldName), LogEscaping.Escape(Context.KubeNamespace),
+                    LogEscaping.Escape(Context.KubeSecretName),
+                    secret.Data != null && secret.Data.ContainsKey(fieldName) ? "empty" : "missing");
         }
 
         return Context.StorePassword ?? "";

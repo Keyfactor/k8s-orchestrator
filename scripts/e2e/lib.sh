@@ -822,6 +822,9 @@ gen_pki() {
         -out "$n.pfx" -passout "file:$KSPW_FILE" 2>/dev/null
     done
     openssl x509 -in leaf6.crt -outform DER -out leaf6.der
+    # The CA keys are not needed once the leaves are signed. On Command 26+ the root goes into a trust
+    # bundle (see chain_setup), so its private key must not outlive the PKI's generation.
+    rm -f root.key int.key
   ) || die "PKI generation failed"
   ( cd "$d" || exit 1
     for n in leaf1 leaf2 leaf3 leaf4 leaf5 leaf6 int root; do
@@ -937,11 +940,18 @@ command_major() {
 tb_name() { printf '%s-test-pki' "$PREFIX"; }
 
 # trust_bundle_id : id of the run's trust bundle, empty when there is none. FAILS (non-zero) when
-# Command cannot be asked, so "could not ask" is never read as "none".
+# Command cannot be asked, so "could not ask" is never read as "none". The one exception is HTTP 404:
+# Command before 26.x has no trust bundles at all (no /TrustBundles endpoint), so nothing of ours can exist.
+# The bundle is looked up by its exact name, not by reading one page of every bundle.
 trust_bundle_id() {
-  local j
+  local j q
   dry && return 0
-  j=$(api GET "/TrustBundles?PageReturned=1&ReturnLimit=500") || return 1
+  q=$(printf 'Name -eq "%s"' "$(tb_name)" | jq -sRr @uri)
+  if ! j=$(api GET "/TrustBundles?QueryString=$q&PageReturned=1&ReturnLimit=50" 2>/dev/null); then
+    [ "$(api_code)" = 404 ] && return 0
+    warn "could not list the trust bundles (HTTP $(api_code)): $(api_reason)"
+    return 1
+  fi
   printf '%s' "$j" | jq -e 'type == "array"' >/dev/null 2>&1 || { warn "unexpected answer while listing trust bundles (not a JSON array)"; return 1; }
   printf '%s' "$j" | jq -r --arg n "$(tb_name)" '[.[] | select(.Name == $n) | .Id] | first // empty'
 }
@@ -983,7 +993,9 @@ delete_trust_bundle() {
 
 # chain_len_from_command NAME : how many certificates Command puts in NAME's chain (the chain a
 # management Add with the chain sends). Uses the certificate DOWNLOAD (no private key leaves Command).
-# Prints 0 when Command cannot build the chain; non-zero status only when the request itself failed.
+# Prints 0 when Command answers that it cannot build the chain (0xA0110001). Any other error (an expired
+# token, a missing permission, an unknown certificate id) is a non-zero status, so the caller reports
+# Command's reason instead of blaming the trust bundle.
 chain_len_from_command() {
   local body out code
   body=$(mktemp "$TMPD/dl.XXXXXX") || return 1
@@ -992,7 +1004,7 @@ chain_len_from_command() {
   rm -f "$body"
   case $code in
     2??) printf '%s' "$out" | jq -r '.Content // empty' | base64 --decode 2>/dev/null | grep -c 'BEGIN CERTIFICATE' || true ;;
-    4??) printf '0' ;;   # 0xA0110001 "Chain could not be built"
+    4??) if grep -F '0xA0110001' "$TMPD/last_err" >/dev/null 2>&1; then printf '0'; else return 1; fi ;;   # "Chain could not be built"
     *)   return 1 ;;
   esac
 }
