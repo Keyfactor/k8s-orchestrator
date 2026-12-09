@@ -473,6 +473,33 @@ public class KeystorePasswordPrecedenceTests
         Assert.True(JksOpensWith(secret.Data["keystore.jks"], CommandPw));
     }
 
+    [Theory]
+    [InlineData(true)]    // two candidates: the own field, then the Command password
+    [InlineData(false)]   // one candidate: the Command password
+    public void Jks_Add_NewField_NoCandidateOpensTheExistingKeystore_WarnsAndAudits(bool passwordIsK8SSecret)
+    {
+        // Round-9 compliance finding: the new field is written with the first candidate while the existing keystore
+        // keeps a password none of them opens. That used to be silent (the serializer logs password failures at
+        // Debug), so the secret could end up with keystores under different passwords without a trace.
+        var data = new Dictionary<string, byte[]> { ["keystore.jks"] = Jks("unknown-pw"), ["password"] = Text(StalePw) };
+        var kube = Cluster(data);
+        CaptureWrites(kube);
+        var log = new CapturingLogger();
+        var audit = new CapturingLogger();
+        UseAuditLogger(kube, audit);
+
+        new JksSecretHandler(kube.Client, log, Context(passwordIsK8SSecret))
+            .HandleAdd(NewCertificate(), "second.jks/added", false);
+
+        var warning = Assert.Single(log.Warnings, w => w.Contains("None of the store passwords"));
+        Assert.Contains("opens keystore field 'keystore.jks'", warning);
+        Assert.Contains("the new keystore field 'second.jks' is written with", warning);
+        var record = Assert.Single(FallbackRecords(audit));
+        Assert.Contains("Reason=EXISTING_KEYSTORE_NOT_OPENED", record);
+        Assert.DoesNotContain("unknown-pw", string.Join("\n", log.All.Concat(audit.All)));
+        Assert.DoesNotContain(CommandPw, string.Join("\n", log.All.Concat(audit.All)));
+    }
+
     [Fact]
     public void Jks_CreateEmptyStore_WritesNoPasswordField()
     {

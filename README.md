@@ -1576,7 +1576,8 @@ the Kubernetes secret.
   fails with `secret is empty`.
 - A keystore created by Management (CreateIfMissing, or an Add to a secret that does not exist yet) is written to the
   first `CertificateDataFieldName` entry that names a field, or to `keystore.jks` when there is none. An entry that is only
-  an extension (`jks`, or anything that starts with `.`) does not name a field, so a store with the default value keeps `keystore.jks`.
+  an extension (`jks`, or anything that starts with `.`) does not name a field, nor does a name that is not a valid Kubernetes data key (only letters, digits, `-`, `_`
+  and `.`), so a store with the default value keeps `keystore.jks`.
   Before 2.0.2 it was always `keystore.jks`. An alias without a `<field>/` prefix goes to that field when the secret has
   it, and otherwise to the secret's first keystore field.
 - An Add for an alias that is already in the keystore replaces it, even when the job's Overwrite flag is false, as
@@ -1911,7 +1912,8 @@ the Kubernetes secret.
   fails with `secret is empty`.
 - A keystore created by Management (CreateIfMissing, or an Add to a secret that does not exist yet) is written to the
   first `CertificateDataFieldName` entry that names a field, or to `keystore.pfx` when there is none. An entry that is only
-  an extension (`pfx`, `p12`, `pkcs12`, or anything that starts with `.`, such as the store type default `.p12`) does not name a field, so a store with the default value keeps `keystore.pfx`.
+  an extension (`pfx`, `p12`, `pkcs12`, or anything that starts with `.`, such as the store type default `.p12`) does not name a field, nor does a name that is not a valid Kubernetes data key (only letters, digits, `-`, `_`
+  and `.`), so a store with the default value keeps `keystore.pfx`.
   Before 2.0.2 it was always `keystore.pfx`. An alias without a `<field>/` prefix goes to that field when the secret has
   it, and otherwise to the secret's first keystore field.
 - An Add for an alias that is already in the keystore replaces it, even when the job's Overwrite flag is false, as
@@ -2460,10 +2462,10 @@ Secret access is logged at `Information` level as single-line `AUDIT` records, a
 - `AUDIT secret_list: Namespace=... Count=... JobHistoryId=... Outcome=...` for each list call on a namespace's secrets (`K8SCluster`/`K8SNS` inventory and discovery). A list returns the data of every secret in the namespace, so it is recorded like a read.
 - `K8SCluster`/`K8SNS` inventory also writes one `AUDIT secret_read: ... Source=LIST ...` record for each secret it inventories from a list response.
 - `AUDIT store_password_fallback: StorePath=... Namespace=... SecretName=... Configured=... Used=... Reason=... JobHistoryId=... Outcome=FALLBACK` is written when a `K8SJKS`/`K8SPKCS12` keystore is opened, or written, with a password other than the configured one.
-  - `Reason` is one of: `WRONG_PASSWORD` (the configured password did not open the keystore), `PASSWORD_SECRET_NOT_FOUND`, `PASSWORD_FIELD_MISSING` or `PASSWORD_FIELD_EMPTY`.
+  - `Reason` is one of: `WRONG_PASSWORD` (the configured password did not open the keystore), `PASSWORD_SECRET_NOT_FOUND`, `PASSWORD_FIELD_MISSING`, `PASSWORD_FIELD_EMPTY`, or `EXISTING_KEYSTORE_NOT_OPENED` (an Add created a new keystore field, and no store password opens the keystore already in the secret, so the new field gets the first one and the secret holds keystores with different passwords; a Warning is logged too).
   - `Configured` and `Used` are source labels, never a password: `StorePasswordPath(<namespace>/<name>).<field>`, `KeystoreSecret.<field>` or `CommandStorePassword`.
   - The job still reports success to Command, so this record is the trace that, for example, a rotated password source did not take effect.
-- `AUDIT keystore_alias_replaced: StorePath=... Namespace=... SecretName=... Field=... Alias=... Overwrite=false JobHistoryId=... Outcome=REPLACED` is written when a `K8SJKS`/`K8SPKCS12` Add replaced an alias that was already in the keystore although the job's Overwrite flag was false. The job reports success; the record shows that a certificate was replaced without Overwrite being selected.
+- `AUDIT keystore_alias_replaced: StorePath=... Namespace=... SecretName=... Field=... Alias=... ReplacedThumbprint=... NewThumbprint=... Overwrite=false JobHistoryId=... Outcome=REPLACED` is written when a `K8SJKS`/`K8SPKCS12` Add replaced an alias that was already in the keystore although the job's Overwrite flag was false. The job reports success; the record shows that a certificate was replaced without Overwrite being selected.
 - `AUDIT discovery_scope: JobHistoryId=... Namespaces=... Ignored=...` once a discovery job has resolved which namespaces to search, before any secret is listed (a job that fails before that, e.g. on invalid settings, has only its `store_access` records), because the `store_access` record of a discovery job carries the default namespace rather than the namespaces searched.
 
 Records are written after the Kubernetes API call returns. `Outcome` is `SUCCESS`, `NOT_FOUND` (a read of a secret that does not exist), or `FAILED:<HTTP status>` / `FAILED:<error type>` for a call that failed, so a denied or failed attempt is recorded and never looks like a completed change. A create, update or delete (`secret_write`, `secret_delete`) also writes a record with `Outcome=STARTED` immediately before the call, so a change that reached the cluster is on record even if the orchestrator stops before the outcome record is written. A `STARTED` record with no outcome record after it for the same job means the result of that change is unknown. A call that is retried after a connection error leaves one record per attempt. Field values are escaped as described for the `Job inputs` line, so a value cannot inject another field or record.

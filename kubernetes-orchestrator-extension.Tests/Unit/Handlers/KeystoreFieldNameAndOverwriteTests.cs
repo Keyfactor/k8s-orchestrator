@@ -42,13 +42,13 @@ public class KeystoreFieldNameAndOverwriteTests
     private const string Name = "ks";
     private const string Pw = "command-pw";
 
-    private static ISecretOperationContext Context(string certificateDataFieldName = "")
+    private static ISecretOperationContext Context(string certificateDataFieldName = "", string commandPassword = Pw)
     {
         var mock = new Mock<ISecretOperationContext>();
         mock.Setup(c => c.KubeNamespace).Returns(Ns);
         mock.Setup(c => c.KubeSecretName).Returns(Name);
         mock.Setup(c => c.StorePath).Returns($"{Ns}/{Name}");
-        mock.Setup(c => c.StorePassword).Returns(Pw);
+        mock.Setup(c => c.StorePassword).Returns(commandPassword);
         mock.Setup(c => c.PasswordSecretPath).Returns("");
         mock.Setup(c => c.PasswordFieldName).Returns("password");
         mock.Setup(c => c.PasswordIsK8SSecret).Returns(false);
@@ -57,14 +57,14 @@ public class KeystoreFieldNameAndOverwriteTests
         return mock.Object;
     }
 
-    private static byte[] Jks(string alias = "mykey")
+    private static byte[] Jks(string alias = "mykey", string password = Pw)
     {
         var chain = CachedCertificateProvider.GetOrCreateChain(KeyType.Rsa2048, "ks-field-leaf");
         var store = new JksStore();
-        store.SetKeyEntry(alias, chain[0].KeyPair.Private, Pw.ToCharArray(),
+        store.SetKeyEntry(alias, chain[0].KeyPair.Private, password.ToCharArray(),
             new[] { chain[0].Certificate, chain[1].Certificate });
         using var ms = new MemoryStream();
-        store.Save(ms, Pw.ToCharArray());
+        store.Save(ms, password.ToCharArray());
         return ms.ToArray();
     }
 
@@ -91,8 +91,11 @@ public class KeystoreFieldNameAndOverwriteTests
     {
         Pkcs12 = CachedCertificateProvider.GetOrCreatePkcs12(KeyType.Rsa2048, "certpw", "added"),
         Password = "certpw",
-        CertPem = "-----BEGIN CERTIFICATE-----\nplaceholder\n-----END CERTIFICATE-----"
+        CertPem = "-----BEGIN CERTIFICATE-----\nplaceholder\n-----END CERTIFICATE-----",
+        CertThumbprint = NewThumbprint
     };
+
+    private const string NewThumbprint = "0123456789ABCDEF0123456789ABCDEF01234567";
 
     private sealed class CapturingLogger : ILogger
     {
@@ -165,6 +168,8 @@ public class KeystoreFieldNameAndOverwriteTests
     [InlineData("jks", "keystore.jks")]           // what an unset property becomes: an extension, not a field name
     [InlineData(".jks", "keystore.jks")]
     [InlineData("JKS, app.jks", "app.jks")]        // the first entry that names a field
+    [InlineData("my keystore.jks", "keystore.jks")] // not a valid Secret data key
+    [InlineData("a/b.jks, app.jks", "app.jks")]     // '/' would also break the <field>/<alias> format
     public void Jks_CreateEmptyStore_WritesTheConfiguredField(string configured, string expectedField)
     {
         var kube = Cluster(null);
@@ -312,7 +317,8 @@ public class KeystoreFieldNameAndOverwriteTests
         Assert.Contains("although the job's Overwrite flag is false", warning);
         var record = Assert.Single(audit.All, m => m.StartsWith("AUDIT keystore_alias_replaced:", StringComparison.Ordinal));
         Assert.Contains($"StorePath={Ns}/{Name}", record);
-        Assert.Contains("Field=keystore.jks Alias=mykey Overwrite=false", record);
+        Assert.Contains("Field=keystore.jks Alias=mykey ReplacedThumbprint=", record);
+        Assert.Matches($"ReplacedThumbprint=[0-9A-F]{{40}} NewThumbprint={NewThumbprint} Overwrite=false", record);
         Assert.EndsWith("Outcome=REPLACED", record);
     }
 
@@ -331,6 +337,23 @@ public class KeystoreFieldNameAndOverwriteTests
 
         Assert.Contains("PKCS12 keystore field 'keystore.pfx'", Assert.Single(log.Warnings));
         Assert.Single(audit.All, m => m.StartsWith("AUDIT keystore_alias_replaced:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Jks_Add_EmptyPasswordKeystoreWithOverwriteFalse_StillSucceedsAndReports()
+    {
+        // The alias check must load the keystore the way CreateOrUpdateJks does. DeserializeRemoteCertificateStore
+        // rejects an empty password, which would have failed an Add that worked before (round-9 review finding).
+        var data = new Dictionary<string, byte[]> { ["keystore.jks"] = Jks(password: "") };
+        var kube = Cluster(data);
+        var written = CaptureWrites(kube);
+        var log = new CapturingLogger();
+
+        Assert.NotNull(new JksSecretHandler(kube.Client, log, Context(commandPassword: ""))
+            .HandleAdd(NewCertificate(), "keystore.jks/mykey", overwrite: false));
+
+        Assert.NotNull(written());
+        Assert.Contains("although the job's Overwrite flag is false", Assert.Single(log.Warnings));
     }
 
     [Theory]

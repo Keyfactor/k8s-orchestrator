@@ -183,7 +183,13 @@ public abstract class SecretHandlerBase : ISecretHandler
     /// (GitHub issue #106); this Warning and the AUDIT record make the replacement visible. Call only after the secret
     /// was written.
     /// </summary>
-    protected void ReportAliasReplacedWithoutOverwrite(string storeKind, string field, string alias)
+    /// <param name="storeKind">JKS or PKCS12.</param>
+    /// <param name="field">The keystore field.</param>
+    /// <param name="alias">The alias inside the keystore.</param>
+    /// <param name="replacedThumbprint">SHA-1 thumbprint of the certificate the alias held, or <c>UNKNOWN</c>.</param>
+    /// <param name="newThumbprint">Thumbprint of the certificate it holds now.</param>
+    protected void ReportAliasReplacedWithoutOverwrite(string storeKind, string field, string alias,
+        string replacedThumbprint, string newThumbprint)
     {
         Logger.LogWarning(
             "Alias '{Alias}' already existed in {StoreKind} keystore field '{Field}' of '{Namespace}/{SecretName}' and " +
@@ -193,10 +199,12 @@ public abstract class SecretHandlerBase : ISecretHandler
             LogEscaping.Escape(Context.KubeSecretName));
         KubeClient.AuditLogger.LogInformation(
             "AUDIT keystore_alias_replaced: StorePath={StorePath} Namespace={Namespace} SecretName={SecretName} " +
-            "Field={Field} Alias={Alias} Overwrite=false JobHistoryId={JobHistoryId} Outcome=REPLACED",
+            "Field={Field} Alias={Alias} ReplacedThumbprint={ReplacedThumbprint} NewThumbprint={NewThumbprint} " +
+            "Overwrite=false JobHistoryId={JobHistoryId} Outcome=REPLACED",
             LogEscaping.EscapeUnquoted(Context.StorePath), LogEscaping.EscapeUnquoted(Context.KubeNamespace),
             LogEscaping.EscapeUnquoted(Context.KubeSecretName), LogEscaping.EscapeUnquoted(field),
-            LogEscaping.EscapeUnquoted(alias),
+            LogEscaping.EscapeUnquoted(alias), LogEscaping.EscapeUnquoted(replacedThumbprint ?? "UNKNOWN"),
+            LogEscaping.EscapeUnquoted(string.IsNullOrEmpty(newThumbprint) ? "UNKNOWN" : newThumbprint),
             KubeClient.AuditJobHistoryId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "NONE");
     }
 
@@ -391,7 +399,9 @@ public abstract class SecretHandlerBase : ISecretHandler
         IReadOnlyList<StorePasswordCandidate> candidates, IDictionary<string, byte[]> inventory, string newField,
         Action<byte[], string, string> open)
     {
-        if (candidates.Count < 2 || inventory == null) return candidates;
+        // Also with a single candidate: the check is what reports a new field whose password differs from the
+        // existing keystore's.
+        if (candidates.Count == 0 || inventory == null) return candidates;
         var other = inventory.FirstOrDefault(kv => kv.Key != newField && kv.Value is { Length: > 0 });
         if (other.Value == null) return candidates;
         try
@@ -402,6 +412,17 @@ public abstract class SecretHandlerBase : ISecretHandler
         }
         catch (Exception ex) when (IsWrongStorePassword(ex))
         {
+            // No candidate opens the keystore already in the secret, so the new field gets the first candidate and the
+            // secret will hold keystores with different passwords. Not silent: the serializer logs password failures
+            // at Debug only (#108), so this Warning and AUDIT record are the trace (round-9 compliance finding).
+            Logger.LogWarning(
+                "None of the store passwords ({Tried}) opens keystore field '{Existing}' of '{Namespace}/{SecretName}'; " +
+                "the new keystore field '{NewField}' is written with {Used}. The secret will then hold keystores " +
+                "with different passwords; check the store password configuration",
+                string.Join(", ", candidates.Select(c => c.Label)), LogEscaping.Escape(other.Key),
+                LogEscaping.Escape(Context.KubeNamespace), LogEscaping.Escape(Context.KubeSecretName),
+                LogEscaping.Escape(newField), candidates[0].Label);
+            AuditPasswordFallback(candidates[0].Label, candidates[0].Label, "EXISTING_KEYSTORE_NOT_OPENED");
             return candidates;
         }
     }
@@ -664,10 +685,16 @@ public abstract class SecretHandlerBase : ISecretHandler
     protected string ConfiguredKeystoreFieldName() =>
         ConfiguredKeystoreFieldName(Context.CertificateDataFieldName, AllowedKeys);
 
+    /// <remarks>
+    /// An entry that is not a valid Kubernetes Secret data key (letters, digits, <c>-</c>, <c>_</c>, <c>.</c>; at most
+    /// 253 characters) is not a field name either: the write would be rejected, and a <c>/</c> would also break the
+    /// <c>&lt;field&gt;/&lt;alias&gt;</c> alias format.
+    /// </remarks>
     internal static string ConfiguredKeystoreFieldName(string certificateDataFieldName, string[] defaultKeys) =>
         certificateDataFieldName?.Split(',')
             .Select(k => k.Trim())
-            .FirstOrDefault(k => k.Length > 0 && !k.StartsWith('.') &&
+            .FirstOrDefault(k => k.Length > 0 && k.Length <= 253 && !k.StartsWith('.') &&
+                                 System.Text.RegularExpressions.Regex.IsMatch(k, "^[-._a-zA-Z0-9]+$") &&
                                  !(defaultKeys ?? Array.Empty<string>()).Any(d =>
                                      !d.Contains('.') && d.Equals(k, StringComparison.OrdinalIgnoreCase)));
 

@@ -580,6 +580,10 @@ if want K106c || want K108; then
     if [ ! -s "$TMPD/uolog" ]; then
       skip K106c "keystore_alias_replaced audit record" "E2E_UO_LOG_CMD printed nothing"
       skip K108 "log noise on successful jobs" "E2E_UO_LOG_CMD printed nothing"
+    elif [ ! -s "$TMPD/okids" ]; then
+      # awk's NR == FNR idiom would read the log as the id list and K108 would pass without checking anything
+      skip K106c "keystore_alias_replaced audit record" "Command's job history lists no successful job of this run"
+      skip K108 "log noise on successful jobs" "Command's job history lists no successful job of this run"
     else
       # K106c: the jobs of K106a (w2.J2) and K106b (w3.P1) each wrote one AUDIT keystore_alias_replaced record
       if want K106c; then

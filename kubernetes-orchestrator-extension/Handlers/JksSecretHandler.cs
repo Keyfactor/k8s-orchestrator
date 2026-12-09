@@ -248,13 +248,15 @@ public class JksSecretHandler : SecretHandlerBase
 
             // Use serializer to update the JKS store. An existing alias is replaced even when overwrite is false, as
             // in every release since 1.x; that case is only reported (GitHub issue #106).
-            var replacedWithoutOverwrite = false;
+            string replacedThumbprint = null;
             var newJksBytes = WithStorePassword(passwords, $"JKS keystore field '{LogEscaping.Escape(existingKeyName)}'",
                 pw =>
                 {
-                    replacedWithoutOverwrite = !overwrite && existingData != null &&
-                        serializer.DeserializeRemoteCertificateStore(existingData, existingKeyName, pw)
-                            .ContainsAlias(certAlias);
+                    // Never throws, and loads the store as CreateOrUpdateJks does (an empty password included), so it
+                    // cannot change which password candidate is used or fail an Add that worked before.
+                    replacedThumbprint = !overwrite && existingData != null
+                        ? serializer.ExistingAliasThumbprint(existingData, pw, certAlias)
+                        : null;
                     return serializer.CreateOrUpdateJks(
                         newCertBytes,
                         certObj.Password,
@@ -274,8 +276,9 @@ public class JksSecretHandler : SecretHandlerBase
 
             // Persist to Kubernetes
             var written = KubeClient.CreateOrUpdateJksSecret(k8sData, Context.KubeSecretName, Context.KubeNamespace);
-            if (replacedWithoutOverwrite && written != null)
-                ReportAliasReplacedWithoutOverwrite("JKS", existingKeyName, certAlias);
+            if (replacedThumbprint != null && written != null)
+                ReportAliasReplacedWithoutOverwrite("JKS", existingKeyName, certAlias, replacedThumbprint,
+                    certObj.CertThumbprint);
             return written;
         }
         finally

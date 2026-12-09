@@ -379,6 +379,32 @@ internal class JksCertificateStoreSerializer : ICertificateStoreSerializer
     }
 
     /// <summary>
+    /// When the JKS keystore <paramref name="storeBytes"/> opens with <paramref name="password"/> (loaded as
+    /// <see cref="CreateOrUpdateJks"/> loads it, so an empty password is accepted) and holds <paramref name="alias"/>:
+    /// the SHA-1 thumbprint of that alias's certificate, or <c>UNKNOWN</c> when it has none. Otherwise null. Never
+    /// throws: a store that does not open returns null, and <see cref="CreateOrUpdateJks"/> then reports why. Used only
+    /// to report an Add that replaces an existing alias (GitHub issue #106).
+    /// </summary>
+    public string ExistingAliasThumbprint(byte[] storeBytes, string password, string alias)
+    {
+        if (storeBytes == null || string.IsNullOrEmpty(alias)) return null;
+        try
+        {
+            var jksStore = new JksStore();
+            using var ms = new MemoryStream(storeBytes);
+            jksStore.Load(ms, PasswordToChars(password));
+            if (!jksStore.ContainsAlias(alias)) return null;
+            var cert = jksStore.GetCertificate(alias);
+            return cert == null ? "UNKNOWN" : BitConverter.ToString(SHA1.HashData(cert.GetEncoded())).Replace("-", "");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogTrace("Alias check: the existing JKS store did not open ({ExType})", ex.GetType().Name);
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Converts a password string to char array, handling null/empty.
     /// </summary>
     private static char[] PasswordToChars(string password)

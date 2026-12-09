@@ -80,7 +80,8 @@ the Kubernetes secret.
   fails with `secret is empty`.
 - A keystore created by Management (CreateIfMissing, or an Add to a secret that does not exist yet) is written to the
   first `CertificateDataFieldName` entry that names a field, or to `keystore.pfx` when there is none. An entry that is only
-  an extension (`pfx`, `p12`, `pkcs12`, or anything that starts with `.`, such as the store type default `.p12`) does not name a field, so a store with the default value keeps `keystore.pfx`.
+  an extension (`pfx`, `p12`, `pkcs12`, or anything that starts with `.`, such as the store type default `.p12`) does not name a field, nor does a name that is not a valid Kubernetes data key (only letters, digits, `-`, `_`
+  and `.`), so a store with the default value keeps `keystore.pfx`.
   Before 2.0.2 it was always `keystore.pfx`. An alias without a `<field>/` prefix goes to that field when the secret has
   it, and otherwise to the secret's first keystore field.
 - An Add for an alias that is already in the keystore replaces it, even when the job's Overwrite flag is false, as
