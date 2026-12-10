@@ -13,6 +13,7 @@ using k8s.Models;
 using Keyfactor.Extensions.Orchestrator.K8S.Clients;
 using Keyfactor.Extensions.Orchestrator.K8S.Jobs;
 using Keyfactor.Extensions.Orchestrator.K8S.Serializers.K8SJKS;
+using Keyfactor.Extensions.Orchestrator.K8S.Utilities;
 using Keyfactor.Orchestrators.Extensions;
 using Microsoft.Extensions.Logging;
 using Org.BouncyCastle.Security;
@@ -29,6 +30,9 @@ public class JksSecretHandler : SecretHandlerBase
     /// Default allowed data keys for JKS keystores.
     /// </summary>
     private static readonly string[] DefaultAllowedKeys = { "jks", "keystore.jks", "truststore.jks" };
+
+    /// <summary>Field a new keystore is written to when no <c>CertificateDataFieldName</c> is configured.</summary>
+    private const string DefaultNewFieldName = "keystore.jks";
 
     /// <inheritdoc />
     public override string[] AllowedKeys => DefaultAllowedKeys;
@@ -59,48 +63,7 @@ public class JksSecretHandler : SecretHandlerBase
 
         try
         {
-            var keys = BuildAllowedKeys(DefaultAllowedKeys);
-            var k8sData = KubeClient.GetJksSecret(
-                Context.KubeSecretName,
-                Context.KubeNamespace,
-                "", "",
-                keys.ToList());
-
-            var serializer = new JksCertificateStoreSerializer(null);
-            var result = new Dictionary<string, List<string>>();
-
-            foreach (var (keyName, keyBytes) in k8sData.Inventory)
-            {
-                var password = ResolvePassword(k8sData.Secret);
-                var store = serializer.DeserializeRemoteCertificateStore(keyBytes, keyName, password);
-
-                foreach (var alias in store.Aliases)
-                {
-                    var certChain = store.GetCertificateChain(alias);
-                    if (certChain == null) continue;
-
-                    var certsList = new List<string>();
-                    foreach (var cert in certChain)
-                    {
-                        var pem = new StringBuilder();
-                        pem.AppendLine("-----BEGIN CERTIFICATE-----");
-                        pem.AppendLine(Convert.ToBase64String(cert.Certificate.GetEncoded()));
-                        pem.AppendLine("-----END CERTIFICATE-----");
-                        certsList.Add(pem.ToString());
-                    }
-
-                    var fullAlias = $"{keyName}/{alias}";
-                    result[fullAlias] = certsList;
-                }
-            }
-
-            return result;
-        }
-        catch (k8s.Autorest.HttpOperationException ex)
-            when (ex.Response?.StatusCode == System.Net.HttpStatusCode.NotFound)
-        {
-            throw new StoreNotFoundException(
-                $"JKS keystore secret '{Context.KubeSecretName}' was not found in namespace '{Context.KubeNamespace}'.");
+            return ReadKeystoreEntries().ToDictionary(e => e.Alias, e => e.Certificates);
         }
         finally
         {
@@ -108,30 +71,111 @@ public class JksSecretHandler : SecretHandlerBase
         }
     }
 
+    /// <summary>
+    /// Reads every keystore field in the secret and returns one entry per alias, recording whether the alias is a
+    /// private-key entry or a trusted-certificate-only entry.
+    /// </summary>
+    private List<KeystoreAliasEntry> ReadKeystoreEntries()
+    {
+        try
+        {
+            var keys = BuildAllowedKeys(DefaultAllowedKeys);
+            var k8sData = KubeClient.GetJksSecret(
+                Context.KubeSecretName,
+                Context.KubeNamespace,
+                Context.PasswordSecretPath ?? "", Context.PasswordFieldName ?? "",
+                keys.ToList());
+
+            var serializer = new JksCertificateStoreSerializer(null);
+            var result = new Dictionary<string, KeystoreAliasEntry>();
+
+            // Once per read, not per keystore field: it may read the password secret and log a warning.
+            var passwords = k8sData.Inventory.Count > 0 ? ResolvePasswordCandidates(k8sData.Secret) : null;
+
+            foreach (var (keyName, keyBytes) in k8sData.Inventory)
+            {
+                var store = WithStorePassword(passwords, $"JKS keystore field '{LogEscaping.Escape(keyName)}'",
+                    pw => serializer.DeserializeRemoteCertificateStore(keyBytes, keyName, pw));
+
+                foreach (var alias in store.Aliases)
+                {
+                    var certsList = new List<string>();
+                    var isKeyEntry = store.IsKeyEntry(alias);
+
+                    if (isKeyEntry)
+                    {
+                        var certChain = store.GetCertificateChain(alias);
+                        if (certChain == null) continue;
+
+                        foreach (var cert in certChain)
+                            certsList.Add(ToPem(cert.Certificate.GetEncoded()));
+                    }
+                    else
+                    {
+                        // Trusted-certificate-only entry: no chain and no private key, report the single certificate
+                        var certEntry = store.GetCertificate(alias);
+                        if (certEntry == null)
+                        {
+                            Logger.LogDebug("Alias '{Alias}' has no key and no certificate, skipping", alias);
+                            continue;
+                        }
+
+                        Logger.LogDebug("Alias '{Alias}' is a trusted certificate entry (no private key)", alias);
+                        certsList.Add(ToPem(certEntry.Certificate.GetEncoded()));
+                    }
+
+                    var fullAlias = $"{keyName}/{alias}";
+                    result[fullAlias] = new KeystoreAliasEntry(fullAlias, certsList, isKeyEntry);
+                }
+            }
+
+            return result.Values.ToList();
+        }
+        catch (k8s.Autorest.HttpOperationException ex)
+            when (ex.Response?.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            throw new StoreNotFoundException(
+                $"JKS keystore secret '{Context.KubeSecretName}' was not found in namespace '{Context.KubeNamespace}'.");
+        }
+    }
+
+    private static string ToPem(byte[] der)
+    {
+        var pem = new StringBuilder();
+        pem.AppendLine("-----BEGIN CERTIFICATE-----");
+        pem.AppendLine(Convert.ToBase64String(der));
+        pem.AppendLine("-----END CERTIFICATE-----");
+        return pem.ToString();
+    }
+
+    private sealed record KeystoreAliasEntry(string Alias, List<string> Certificates, bool HasPrivateKey);
+
     /// <inheritdoc />
     public override List<InventoryEntry> GetInventoryEntries(long jobId)
     {
-        var aliasedCerts = GetCertificatesWithAliases(jobId);
-        var entries = new List<InventoryEntry>();
+        LogMethodEntry(nameof(GetInventoryEntries));
 
-        foreach (var kvp in aliasedCerts)
+        try
         {
-            entries.Add(new InventoryEntry
+            return ReadKeystoreEntries().Select(e => new InventoryEntry
             {
-                Alias = kvp.Key,
-                Certificates = kvp.Value,
-                HasPrivateKey = true // JKS entries typically have private keys
-            });
+                Alias = e.Alias,
+                Certificates = e.Certificates,
+                // Only private-key entries carry a key; trusted-certificate entries do not
+                HasPrivateKey = e.HasPrivateKey
+            }).ToList();
         }
-
-        return entries;
+        finally
+        {
+            LogMethodExit(nameof(GetInventoryEntries));
+        }
     }
 
     /// <inheritdoc />
     public override bool HasPrivateKey()
     {
-        // JKS keystores typically have private keys
-        return true;
+        // True when at least one alias in the keystore is a private-key entry
+        return ReadKeystoreEntries().Any(e => e.HasPrivateKey);
     }
 
     #endregion
@@ -174,27 +218,54 @@ public class JksSecretHandler : SecretHandlerBase
                     Inventory = new Dictionary<string, byte[]>()
                 };
             }
+            catch (InvalidK8SSecretException)
+            {
+                // The secret exists but has no data (e.g. created with 'kubectl create secret generic'). An empty secret
+                // may be overwritten (see IsSecretEmpty), so start a new keystore in it; the upsert replaces it.
+                Logger.LogDebug("Secret exists but is empty, will create new JKS store in it");
+                k8sData = new KubeCertificateManagerClient.JksSecret
+                {
+                    Secret = null,
+                    Inventory = new Dictionary<string, byte[]>()
+                };
+            }
 
-            // Get password
-            var storePassword = ResolvePassword(k8sData.Secret);
+            // Get password: an existing keystore is opened, and saved again, with whichever candidate opens it
+            var passwords = ResolvePasswordCandidates(k8sData.Secret);
 
             var (_, certAlias, existingData, existingKeyName) =
-                ParseKeystoreAlias(alias, k8sData.Inventory, "keystore.jks");
+                ParseKeystoreAlias(alias, k8sData.Inventory, NewKeystoreFieldName(DefaultNewFieldName));
+
+            // A new keystore field gets the password of the keystore already in the secret
+            if (existingData == null)
+                passwords = PreferPasswordOfExistingKeystore(passwords, k8sData.Inventory, existingKeyName,
+                    (bytes, field, pw) => serializer.DeserializeRemoteCertificateStore(bytes, field, pw));
 
             // Get certificate bytes for the serializer
             // Use PKCS12 if available (for certificates with private keys), otherwise use raw cert bytes
             // (for certificate-only entries like trusted CA certs)
             byte[] newCertBytes = certObj.Pkcs12 ?? certObj.CertBytes;
 
-            // Use serializer to update the JKS store
-            var newJksBytes = serializer.CreateOrUpdateJks(
-                newCertBytes,
-                certObj.Password,
-                certAlias,
-                existingData,
-                storePassword,
-                remove: false,
-                includeChain: Context.IncludeCertChain);
+            // Use serializer to update the JKS store. An existing alias is replaced even when overwrite is false, as
+            // in every release since 1.x; that case is only reported (GitHub issue #106).
+            string replacedThumbprint = null;
+            var newJksBytes = WithStorePassword(passwords, $"JKS keystore field '{LogEscaping.Escape(existingKeyName)}'",
+                pw =>
+                {
+                    // Never throws, and loads the store as CreateOrUpdateJks does (an empty password included), so it
+                    // cannot change which password candidate is used or fail an Add that worked before.
+                    replacedThumbprint = !overwrite && existingData != null
+                        ? serializer.ExistingAliasThumbprint(existingData, pw, certAlias)
+                        : null;
+                    return serializer.CreateOrUpdateJks(
+                        newCertBytes,
+                        certObj.Password,
+                        certAlias,
+                        existingData,
+                        pw,
+                        remove: false,
+                        includeChain: Context.IncludeCertChain);
+                });
 
             // Update the k8sData inventory
             if (k8sData.Inventory == null)
@@ -204,7 +275,11 @@ public class JksSecretHandler : SecretHandlerBase
             k8sData.Inventory[existingKeyName] = newJksBytes;
 
             // Persist to Kubernetes
-            return KubeClient.CreateOrUpdateJksSecret(k8sData, Context.KubeSecretName, Context.KubeNamespace);
+            var written = KubeClient.CreateOrUpdateJksSecret(k8sData, Context.KubeSecretName, Context.KubeNamespace);
+            if (replacedThumbprint != null && written != null)
+                ReportAliasReplacedWithoutOverwrite("JKS", existingKeyName, certAlias, replacedThumbprint,
+                    certObj.CertThumbprint);
+            return written;
         }
         finally
         {
@@ -230,11 +305,11 @@ public class JksSecretHandler : SecretHandlerBase
                 Context.PasswordFieldName ?? "",
                 keys.ToList());
 
-            // Get password
-            var storePassword = ResolvePassword(k8sData.Secret);
+            // Get password: the keystore is opened, and saved again, with whichever candidate opens it
+            var passwords = ResolvePasswordCandidates(k8sData.Secret);
 
             var (_, certAlias, existingData, existingKeyName) =
-                ParseKeystoreAlias(alias, k8sData.Inventory, "keystore.jks");
+                ParseKeystoreAlias(alias, k8sData.Inventory, NewKeystoreFieldName(DefaultNewFieldName));
 
             if (existingData == null)
             {
@@ -242,14 +317,15 @@ public class JksSecretHandler : SecretHandlerBase
             }
 
             // Use serializer to remove from the JKS store
-            var newJksBytes = serializer.CreateOrUpdateJks(
-                null,
-                null,
-                certAlias,
-                existingData,
-                storePassword,
-                remove: true,
-                includeChain: false);
+            var newJksBytes = WithStorePassword(passwords, $"JKS keystore field '{LogEscaping.Escape(existingKeyName)}'",
+                pw => serializer.CreateOrUpdateJks(
+                    null,
+                    null,
+                    certAlias,
+                    existingData,
+                    pw,
+                    remove: true,
+                    includeChain: false));
 
             // Update the k8sData inventory
             k8sData.Inventory[existingKeyName] = newJksBytes;
@@ -283,7 +359,8 @@ public class JksSecretHandler : SecretHandlerBase
                 Secret = null,
                 Inventory = new Dictionary<string, byte[]>
                 {
-                    { "keystore.jks", jksBytes }
+                    // The configured CertificateDataFieldName, not always keystore.jks (GitHub issue #105)
+                    { NewKeystoreFieldName(DefaultNewFieldName), jksBytes }
                 }
             };
 
@@ -300,14 +377,15 @@ public class JksSecretHandler : SecretHandlerBase
     #region Discovery Operations
 
     /// <inheritdoc />
-    public override List<string> DiscoverStores(string[] allowedKeys, string namespacesCsv)
+    public override List<string> DiscoverStores(string[] allowedKeys, string namespacesCsv,
+        IEnumerable<string> ignoredNamespaces = null)
     {
         LogMethodEntry(nameof(DiscoverStores));
 
         try
         {
             var keys = allowedKeys?.Length > 0 ? allowedKeys : AllowedKeys;
-            return KubeClient.DiscoverSecrets(keys, "Opaque", namespacesCsv);
+            return KubeClient.DiscoverSecrets(keys, "Opaque", namespacesCsv, ignoredNamespaces: ignoredNamespaces);
         }
         finally
         {
