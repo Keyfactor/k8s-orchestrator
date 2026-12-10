@@ -35,7 +35,7 @@ have specific keys in the Kubernetes secret.
   certificates, the job **fails and nothing is submitted** instead, because the secrets that could not be read may be
   the ones holding the store's certificates. The same applies to `K8SNS` inventory.
 - A Management Create job (Command's "create the store if missing") creates nothing, because the store is the cluster
-  itself. It succeeds when the cluster answers (its namespaces can be listed). Before 2.0.2 the job failed with
+  itself. It succeeds when the cluster answers (its namespaces can be listed). Before 2.1.0 the job failed with
   `Invalid cluster alias format: ''`, and Command retried it every few minutes.
 
 ### Storepath Patterns

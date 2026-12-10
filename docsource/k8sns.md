@@ -43,7 +43,7 @@ have specific keys in the Kubernetes secret.
   inventory. If the service account may not list secrets in the namespace (HTTP 403), the job fails.
 - A Management Create job (Command's "create the store if missing") creates nothing, because the store is the
   namespace itself. It succeeds when the namespace exists, and fails with `Store not found: Kubernetes namespace
-  '<name>' does not exist in the cluster` when it does not. The orchestrator never creates a namespace. Before 2.0.2
+  '<name>' does not exist in the cluster` when it does not. The orchestrator never creates a namespace. Before 2.1.0
   the job failed with `Invalid namespace alias format: ''`, and Command retried it every few minutes.
 
 ### Storepath Patterns

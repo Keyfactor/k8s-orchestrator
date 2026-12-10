@@ -1006,8 +1006,8 @@ public class K8SJKSStoreIntegrationTests : IntegrationTestBase
         Assert.True(result.Result == OrchestratorJobStatusJobResult.Success,
             $"Expected Success but got {result.Result}. FailureMessage: {result.FailureMessage}");
 
-        // JKS inventory returns ALL entries (2.0.2+): private key entries with their chain, and trusted
-        // certificate entries as a single certificate. Before 2.0.2 (and in 1.x) trusted entries were dropped.
+        // JKS inventory returns ALL entries (2.1.0+): private key entries with their chain, and trusted
+        // certificate entries as a single certificate. Before 2.1.0 (and in 1.x) trusted entries were dropped.
         // Should have 4 inventory items (2 private key entries + 2 trusted cert entries)
         Assert.Equal(4, inventoryItems.Count);
 

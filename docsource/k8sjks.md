@@ -68,7 +68,7 @@ the Kubernetes secret.
 - A data field is read as a keystore when its name equals an allowed key or ends with `.<allowed key>`, ignoring
   case (the rule discovery uses), or when the part of its name after the last `.` contains an allowed key. The
   allowed keys are the `CertificateDataFieldName` entries plus the defaults, so a configured name that contains a
-  dot, such as `app.keystore`, is read. Before 2.0.2 such a field was never read.
+  dot, such as `app.keystore`, is read. Before 2.1.0 such a field was never read.
 - **Planned change.** A future release will drop the second, looser rule and read only fields that match the
   discovery rule. Until then nothing changes, but a field that is read only because of the looser rule is logged
   with a Warning (`is read as a ... keystore only because its name contains an allowed key`). If that field is a
@@ -82,7 +82,7 @@ the Kubernetes secret.
   first `CertificateDataFieldName` entry that names a field, or to `keystore.jks` when there is none. An entry that is only
   an extension (`jks`, or anything that starts with `.`) does not name a field, nor does a name that is not a valid Kubernetes data key (only letters, digits, `-`, `_`
   and `.`), so a store with the default value keeps `keystore.jks`.
-  Before 2.0.2 it was always `keystore.jks`. An alias without a `<field>/` prefix goes to that field when the secret has
+  Before 2.1.0 it was always `keystore.jks`. An alias without a `<field>/` prefix goes to that field when the secret has
   it, and otherwise to the secret's first keystore field.
 - An Add for an alias that is already in the keystore replaces it, even when the job's Overwrite flag is false, as
   every release since 1.x did. The job then logs a Warning and writes `AUDIT keystore_alias_replaced` (see "Audit log
@@ -100,7 +100,7 @@ the Kubernetes secret.
 This alias format is unchanged from 1.x. One entry is reported per keystore alias in every keystore field of the secret.
 Private-key entries are reported with their certificate chain and the private-key flag set. Trusted-certificate entries
 (for example CA trust anchors) are reported as a single certificate with the private-key flag cleared, and can be added
-and removed through Management like any other alias. Before 2.0.2, trusted-certificate entries were not inventoried.
+and removed through Management like any other alias. Before 2.1.0, trusted-certificate entries were not inventoried.
 
 Example: `test.jks/load_balancer` where `test.jks` is the field name on the `Opaque` secret and `load_balancer` is
 the certificate alias in the `jks` data store.

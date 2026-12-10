@@ -179,7 +179,7 @@ public abstract class SecretHandlerBase : ISecretHandler
 
     /// <summary>
     /// Reports that a Management Add replaced an alias that already existed in a JKS/PKCS12 keystore although Command
-    /// sent <c>Overwrite=false</c>. Every release since 1.x replaces the alias in that case, and 2.0.2 keeps doing so
+    /// sent <c>Overwrite=false</c>. Every release since 1.x replaces the alias in that case, and 2.1.0 keeps doing so
     /// (GitHub issue #106); this Warning and the AUDIT record make the replacement visible. Call only after the secret
     /// was written.
     /// </summary>

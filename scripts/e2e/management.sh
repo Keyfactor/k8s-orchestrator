@@ -3,7 +3,7 @@
 #
 # management.sh - cases M1..M24 and K105..K108.
 #
-# K105..K108 started as known-issue (expected-fail) cases for GitHub issues #105-#108. Those are fixed in 2.0.2,
+# K105..K108 started as known-issue (expected-fail) cases for GitHub issues #105-#108. Those are fixed in 2.1.0,
 # so they are ordinary PASS/FAIL cases now that keep the issue numbers in their IDs: K105 the configured
 # CertificateDataFieldName, K106 an Add with overwrite=false on an existing keystore alias (replaced and
 # reported, as every release since 1.x replaced it), K107 CreateIfMissing on K8SNS/K8SCluster, K108 log levels.
@@ -180,7 +180,7 @@ mg_store mg-cluster         K8SCluster "$PREFIX-cluster"       "{}" ""
 say "-- waiting for the Create jobs"
 batch_wait
 
-# K107: K8SNS CreateIfMissing (#107, fixed in 2.0.2: the namespace exists, so the Create job succeeds and creates nothing)
+# K107: K8SNS CreateIfMissing (#107, fixed in 2.1.0: the namespace exists, so the Create job succeeds and creates nothing)
 if want K107; then
   if dry; then
     verdict K107 1 "K8SNS store with CreateIfMissing: the Create job succeeds" "Management job Success (not retried)" ""
@@ -372,7 +372,7 @@ verdict M14 "$ok" "K8SJKS cert-only Add (alias leaf6): trusted-cert entry, key=N
 
 ks_load "$M" mg-jks-nochain JKS
 r=$(jr w2.J2); t=$(ks_alias_thumb "$KS_FILE" JKS leaf3)
-# K106 (#106): every release since 1.x replaces an existing keystore alias even with overwrite=false; 2.0.2 keeps
+# K106 (#106): every release since 1.x replaces an existing keystore alias even with overwrite=false; 2.1.0 keeps
 # that and reports it (Warning + AUDIT keystore_alias_replaced, checked in K106c from the UO log).
 verdict K106a "$([ "$r" = Success ] && [ "$t" = leaf4 ] && echo 1 || echo 0)" \
   "K8SJKS Add on an existing alias with overwrite=false replaces it (1.x behaviour, now reported)" \

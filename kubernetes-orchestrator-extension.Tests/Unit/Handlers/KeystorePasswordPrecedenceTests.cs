@@ -183,7 +183,7 @@ public class KeystorePasswordPrecedenceTests
     public void Jks_SameSecret_StaleFieldButCommandPasswordOpens_FallsBackAndWarns()
     {
         // A keystore last written by 2.0.x (Command password) whose secret still holds a stale 'password' field:
-        // 1.3.0 and 2.0.1 open it with the Command password, so 2.0.2 must too.
+        // 1.3.0 and 2.0.1 open it with the Command password, so 2.1.0 must too.
         var data = new Dictionary<string, byte[]> { ["keystore.jks"] = Jks(CommandPw), ["password"] = Text(StalePw) };
         var log = new CapturingLogger();
 

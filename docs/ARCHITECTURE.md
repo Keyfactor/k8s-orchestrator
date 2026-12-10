@@ -486,17 +486,17 @@ kubernetes-orchestrator-extension/
 
 ### Planned: keystore field selection (K8SJKS / K8SPKCS12)
 
-**Current state (2.0.2).** Inventory and management read a data field as a keystore when either rule matches
+**Current state (2.1.0).** Inventory and management read a data field as a keystore when either rule matches
 (`IsSelectedKeystoreField` in `Clients/KubeClient.cs`), with the allowed keys being the store's
 `CertificateDataFieldName` values plus the defaults (`jks`; `p12`, `pfx`, `pkcs12`, ...):
 
 - the rule discovery uses (`OpaqueKeyMatch.Suffix`): the field name equals an allowed key or ends with
-  `.<allowed key>`. 2.0.2 added it, so a configured name that contains a dot, such as `app.keystore`, is read
+  `.<allowed key>`. 2.1.0 added it, so a configured name that contains a dot, such as `app.keystore`, is read
   (GitHub issue #126). Before, only the part after the last dot was compared, and such a field was never read;
 - the older substring rule: the part of the field name after the last dot *contains* an allowed key.
 
 The substring rule is what disagrees with discovery, for names such as `keystore-jks` (inventoried, not discovered)
-and `jks-checksum` (parsed as a keystore, which fails the job). 2.0.2 adds only matches and drops none. It logs a
+and `jks-checksum` (parsed as a keystore, which fails the job). 2.1.0 adds only matches and drops none. It logs a
 Warning for every field selected by the substring rule alone (`WarnIfSelectedBySubstringOnly`), and never treats
 the store's own password field as a keystore.
 
@@ -506,17 +506,17 @@ the store's own password field as a keystore.
 - A store whose keystore field has no dot extension (`keystore-jks`, `pfxdata`) works today. If selection were
   narrowed, that field would stop matching, inventory would submit an empty result as Success, and Command would
   remove the store's aliases. Such stores can exist: discovery only started filtering Opaque secrets by data key in
-  2.0.2, so stores approved from earlier discoveries may use any field name.
+  2.1.0, so stores approved from earlier discoveries may use any field name.
 
 **Planned change (next minor release, as a labelled behaviour change).**
 
-1. Use the 2.0.2 warning to find out who depends on the substring rule: search orchestrator logs and support cases
+1. Use the 2.1.0 warning to find out who depends on the substring rule: search orchestrator logs and support cases
    for `is read as a JKS keystore only because` / `is read as a PKCS12 keystore only because`.
 2. Switch `GetJksSecret` / `GetPkcs12Secret` to `IsKeystoreFieldByExtension` (the discovery rule), so discovery,
    inventory and management agree.
 3. Migration path, which needs no new store property: a store that keeps its keystore under a name without a dot
    extension adds that exact field name to `CertificateDataFieldName`. The handlers already add those values to the
-   allowed keys (`SecretHandlerBase.BuildAllowedKeys`), and an exact name satisfies the extension rule. The 2.0.2
+   allowed keys (`SecretHandlerBase.BuildAllowedKeys`), and an exact name satisfies the extension rule. The 2.1.0
    warning text and the K8SJKS / K8SPKCS12 docs already tell users to do this.
 4. In the same release, a store that had fields selected by substring and now has no keystore field at all should
    fail (or at least warn) rather than submit an empty inventory, consistent with the other "never submit an empty

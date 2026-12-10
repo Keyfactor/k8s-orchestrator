@@ -143,7 +143,7 @@ One line per case: `PASS|FAIL|XFAIL|XPASS|SKIP|REPRO|NOREPRO  <ID>  <description
 | Status | Meaning | Fails the run? |
 |---|---|---|
 | PASS / FAIL | case behaved / did not behave as the plan says | FAIL: yes (exit 1) |
-| XFAIL | known issue (a case tagged with its GitHub issue) still present, as expected. The K105-K108 cases started this way; their issues are fixed in 2.0.2 and they are plain PASS/FAIL cases now | no |
+| XFAIL | known issue (a case tagged with its GitHub issue) still present, as expected. The K105-K108 cases started this way; their issues are fixed in 2.1.0 and they are plain PASS/FAIL cases now | no |
 | XPASS | a known-issue case now passes: the issue looks fixed. Printed loudly; remove the tag | only with `E2E_STRICT_XPASS=true` |
 | SKIP | cannot run here (reason printed), e.g. K8SCluster has no Discovery capability | no |
 | REPRO / NOREPRO | baseline only: the old build did / did not show the old bug | NOREPRO only with `--require-repro` |

@@ -6,7 +6,7 @@ tests (which exercise the extension code directly) by covering the full path: Co
 extension and runs it, and Command stores the result.
 
 The cases were first run by hand against build `8df0e8d3` for [PR #103](https://github.com/Keyfactor/k8s-orchestrator/pull/103)
-(discovery and inventory fixes for 2.0.2) and all passed, apart from the known deviations in
+(discovery and inventory fixes for 2.1.0) and all passed, apart from the known deviations in
 [section 8](#8-known-issues-k-cases). They are now codified in [`scripts/e2e/`](../scripts/e2e/README.md); every case ID
 below is reported by those scripts under the same ID.
 
@@ -304,15 +304,15 @@ after the Add. The cases are SKIPped when Command's K8SJKS/K8SPKCS12 store types
 ## 8. Former known issues (K cases)
 
 These are deviations found during the PR #103 run, tracked as GitHub issues #105-#108. They were codified as
-expected-fail cases tagged with their issue numbers (`XFAIL` while the bug existed). 2.0.2 fixes them, so the tags
+expected-fail cases tagged with their issue numbers (`XFAIL` while the bug existed). 2.1.0 fixes them, so the tags
 are removed: they are ordinary PASS/FAIL regression cases now and keep the issue number in their ID. The
 `XFAIL`/`XPASS` mechanism stays for future known issues (`verdict ... <issue>`).
 
-| ID | Issue | Behaviour asserted (2.0.2) | Behaviour before 2.0.2 |
+| ID | Issue | Behaviour asserted (2.1.0) | Behaviour before 2.1.0 |
 |---|---|---|---|
 | K105a | [#105](https://github.com/Keyfactor/k8s-orchestrator/issues/105) | K8SJKS store created with `CertificateDataFieldName=app.jks`: after an Add the secret's data key is `app.jks` | wrote `keystore.jks` |
 | K105b | #105 | K8SPKCS12 store with `CertificateDataFieldName=keystore.p12`: the data key is `keystore.p12` | wrote `keystore.pfx` |
-| K106a | [#106](https://github.com/Keyfactor/k8s-orchestrator/issues/106) | K8SJKS Add (leaf4) on an existing alias with overwrite=false: job Success and the alias holds leaf4. Every release since 1.x replaced the entry, and 2.0.2 keeps that | the same, but silently |
+| K106a | [#106](https://github.com/Keyfactor/k8s-orchestrator/issues/106) | K8SJKS Add (leaf4) on an existing alias with overwrite=false: job Success and the alias holds leaf4. Every release since 1.x replaced the entry, and 2.1.0 keeps that | the same, but silently |
 | K106b | #106 | the same for K8SPKCS12 | the same, but silently |
 | K106c | #106 | the K106a and K106b jobs each wrote one `AUDIT keystore_alias_replaced ... Overwrite=false ... Outcome=REPLACED` record to the UO log | no record |
 | K107 | [#107](https://github.com/Keyfactor/k8s-orchestrator/issues/107) | a K8SNS store created with `CreateIfMissing` completes its Create job with Success (the namespace exists; nothing is created) | failed with "Invalid namespace alias format: ''" and was retried every 5 minutes |
