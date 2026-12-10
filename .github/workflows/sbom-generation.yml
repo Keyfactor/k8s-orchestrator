@@ -61,7 +61,7 @@ jobs:
 
       - name: Attach SBOM to Release
         if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             sbom/k8s-orchestrator-sbom.json
