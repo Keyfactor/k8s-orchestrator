@@ -49,20 +49,14 @@ public abstract class InventoryBase : K8SJobBase, IInventoryJobExtension
             Logger.LogDebug("Initializing store for inventory job {JobId}", config.JobId);
             InitializeStore(config);
 
-            Logger.LogInformation(
-                "AUDIT store_access: JobType={JobType} Capability={Capability} StorePath={StorePath} " +
-                "Namespace={Namespace} SecretName={SecretName} JobHistoryId={JobHistoryId} Outcome=STARTED",
-                GetType().Name, Capability, StorePath, KubeNamespace, KubeSecretName, config.JobHistoryId);
+            LogStoreAccessAudit("STARTED", config.JobHistoryId);
 
             Logger.LogDebug("Initializing handler for store type: {StoreType}", KubeSecretType);
             InitializeHandler(config);
 
             if (Handler == null)
             {
-                Logger.LogInformation(
-                    "AUDIT store_access: JobType={JobType} Capability={Capability} StorePath={StorePath} " +
-                    "Namespace={Namespace} SecretName={SecretName} JobHistoryId={JobHistoryId} Outcome=FAILED",
-                    GetType().Name, Capability, StorePath, KubeNamespace, KubeSecretName, config.JobHistoryId);
+                LogStoreAccessAudit("FAILED", config.JobHistoryId);
                 return FailJob($"No handler available for store type: {KubeSecretType}", config.JobHistoryId);
             }
 
@@ -74,30 +68,50 @@ public abstract class InventoryBase : K8SJobBase, IInventoryJobExtension
 
             // Submit to Keyfactor
             var result = SubmitInventory(config.JobHistoryId, submitInventory, entries);
-            Logger.LogInformation(
-                "AUDIT store_access: JobType={JobType} Capability={Capability} StorePath={StorePath} " +
-                "Namespace={Namespace} SecretName={SecretName} JobHistoryId={JobHistoryId} Outcome=COMPLETED",
-                GetType().Name, Capability, StorePath, KubeNamespace, KubeSecretName, config.JobHistoryId);
+
+            // A submitted but incomplete inventory (e.g. namespaces that could not be listed) is a Warning, so
+            // Command shows why certificates may be missing instead of a plain Success.
+            var warnings = Handler.InventoryWarnings;
+            if (result.Result == OrchestratorJobStatusJobResult.Success && warnings is { Count: > 0 })
+            {
+                var message = string.Join("; ", warnings);
+                Logger.LogWarning("{Message}", message);
+                result = new JobResult
+                {
+                    Result = OrchestratorJobStatusJobResult.Warning,
+                    JobHistoryId = config.JobHistoryId,
+                    FailureMessage = message
+                };
+            }
+
+            LogStoreAccessAudit(AuditOutcome(result), config.JobHistoryId);
             return result;
         }
         catch (StoreNotFoundException ex)
         {
             Logger.LogWarning("Store not found: {Message}", ex.Message);
-            Logger.LogInformation(
-                "AUDIT store_access: JobType={JobType} Capability={Capability} StorePath={StorePath} " +
-                "Namespace={Namespace} SecretName={SecretName} JobHistoryId={JobHistoryId} Outcome=COMPLETED",
-                GetType().Name, Capability, StorePath, KubeNamespace, KubeSecretName, config.JobHistoryId);
-            // Return empty inventory for not found stores (common during initial setup)
-            submitInventory.Invoke(new List<CurrentInventoryItem>());
-            return SuccessJob(config.JobHistoryId, $"Store not found: {ex.Message}");
+            // Return empty inventory for not found stores (common during initial setup). The audit record is written
+            // after the submission so it reflects whether Command accepted it.
+            JobResult notFoundResult;
+            try
+            {
+                notFoundResult = submitInventory.Invoke(new List<CurrentInventoryItem>())
+                    ? SuccessJob(config.JobHistoryId, $"Store not found: {ex.Message}")
+                    : FailJob("Failed to submit inventory: the submission was not accepted", config.JobHistoryId);
+            }
+            catch (Exception submitEx)
+            {
+                Logger.LogError(submitEx, "Failed to submit inventory: {Message}", submitEx.Message);
+                notFoundResult = FailJob($"Failed to submit inventory: {submitEx.Message}", config.JobHistoryId);
+            }
+
+            LogStoreAccessAudit(AuditOutcome(notFoundResult), config.JobHistoryId);
+            return notFoundResult;
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Inventory failed: {Message}", ex.Message);
-            Logger.LogInformation(
-                "AUDIT store_access: JobType={JobType} Capability={Capability} StorePath={StorePath} " +
-                "Namespace={Namespace} SecretName={SecretName} JobHistoryId={JobHistoryId} Outcome=FAILED",
-                GetType().Name, Capability, StorePath, KubeNamespace, KubeSecretName, config.JobHistoryId);
+            LogStoreAccessAudit("FAILED", config.JobHistoryId);
             return FailJob(ex, config.JobHistoryId);
         }
         finally
@@ -148,8 +162,20 @@ public abstract class InventoryBase : K8SJobBase, IInventoryJobExtension
 
         try
         {
-            submitInventory.Invoke(inventoryItems);
+            // The callback reports whether Command accepted the submission; false is a failed submission.
+            if (!submitInventory.Invoke(inventoryItems))
+            {
+                return FailJob("Failed to submit inventory: the submission was not accepted", jobHistoryId);
+            }
+
             Logger.LogInformation("Successfully submitted inventory");
+            if (inventoryItems.Count == 0)
+            {
+                Logger.LogDebug("No certificates found in store '{StorePath}'; returning Success with an empty inventory",
+                    StorePath);
+                return SuccessJob(jobHistoryId, $"No certificates found in store '{StorePath}'");
+            }
+
             return SuccessJob(jobHistoryId);
         }
         catch (Exception ex)

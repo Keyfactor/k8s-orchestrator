@@ -64,9 +64,11 @@ internal class JksCertificateStoreSerializer : ICertificateStoreSerializer
 
         _logger.LogTrace("storePath: {Path}", storePath);
         
+        // Password failures are logged at Debug: the handler tries the next store password candidate, and reports the
+        // outcome itself (a Warning when another candidate opened the store, the job failure when none did).
         if (string.IsNullOrEmpty(storePassword))
         {
-            _logger.LogError("JKS store password is null or empty for store at path '{Path}'", storePath);
+            _logger.LogDebug("JKS store password is null or empty for store at path '{Path}'", storePath);
             throw new ArgumentException("JKS store password is null or empty");
         }
 
@@ -88,20 +90,14 @@ internal class JksCertificateStoreSerializer : ICertificateStoreSerializer
         }
         catch (Exception ex)
         {
-            _logger.LogError("Error loading JKS store: {Ex}", ex.Message);
             if (ex.Message.Contains("password incorrect or store tampered with"))
             {
-                if (storePassword == string.Empty)
-                {
-                    _logger.LogError("Unable to load JKS store using empty password, please provide a valid password");
-                }
-                else
-                {
-                    _logger.LogError("Unable to load JKS store using provided password: {Password}", LoggingUtilities.RedactPassword(storePassword));
-                }
-                
+                _logger.LogDebug("JKS store at path '{Path}' does not open with this password: {Ex}", storePath,
+                    ex.Message);
                 throw;
             }
+
+            _logger.LogError("Error loading JKS store: {Ex}", ex.Message);
 
             // Attempt to read JKS store as Pkcs12Store
             try
@@ -322,7 +318,8 @@ internal class JksCertificateStoreSerializer : ICertificateStoreSerializer
         {
             if (ex.Message.Contains("password incorrect or store tampered with"))
             {
-                _logger.LogError("Unable to load JKS store: incorrect password");
+                // Debug: the handler tries the next store password candidate and reports the outcome itself
+                _logger.LogDebug("Existing JKS store does not open with this password");
                 throw;
             }
 
@@ -359,7 +356,9 @@ internal class JksCertificateStoreSerializer : ICertificateStoreSerializer
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "JKS load failed ({ExType}), falling back to raw X.509 parsing", ex.GetType().Name);
+            // The normal path for a certificate-only entry (DER, no private key), so not a Warning (GitHub issue #108)
+            _logger.LogDebug("New certificate is not PKCS12 ({ExType}), reading it as an X.509 certificate",
+                ex.GetType().Name);
             var certificate = new X509CertificateParser().ReadCertificate(pkcs12Bytes);
             newCert = storeBuilder.Build();
             newCert.SetCertificateEntry(alias, new X509CertificateEntry(certificate));
@@ -377,6 +376,32 @@ internal class JksCertificateStoreSerializer : ICertificateStoreSerializer
         using var ms = new MemoryStream();
         store.Save(ms, password);
         return ms.ToArray();
+    }
+
+    /// <summary>
+    /// When the JKS keystore <paramref name="storeBytes"/> opens with <paramref name="password"/> (loaded as
+    /// <see cref="CreateOrUpdateJks"/> loads it, so an empty password is accepted) and holds <paramref name="alias"/>:
+    /// the SHA-1 thumbprint of that alias's certificate, or <c>UNKNOWN</c> when it has none. Otherwise null. Never
+    /// throws: a store that does not open returns null, and <see cref="CreateOrUpdateJks"/> then reports why. Used only
+    /// to report an Add that replaces an existing alias (GitHub issue #106).
+    /// </summary>
+    public string ExistingAliasThumbprint(byte[] storeBytes, string password, string alias)
+    {
+        if (storeBytes == null || string.IsNullOrEmpty(alias)) return null;
+        try
+        {
+            var jksStore = new JksStore();
+            using var ms = new MemoryStream(storeBytes);
+            jksStore.Load(ms, PasswordToChars(password));
+            if (!jksStore.ContainsAlias(alias)) return null;
+            var cert = jksStore.GetCertificate(alias);
+            return cert == null ? "UNKNOWN" : BitConverter.ToString(SHA1.HashData(cert.GetEncoded())).Replace("-", "");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogTrace("Alias check: the existing JKS store did not open ({ExType})", ex.GetType().Name);
+            return null;
+        }
     }
 
     /// <summary>

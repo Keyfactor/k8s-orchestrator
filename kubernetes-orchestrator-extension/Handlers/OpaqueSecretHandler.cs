@@ -11,6 +11,7 @@ using System.Text;
 using k8s.Autorest;
 using k8s.Models;
 using Keyfactor.Extensions.Orchestrator.K8S.Clients;
+using Keyfactor.Extensions.Orchestrator.K8S.Enums;
 using Keyfactor.Extensions.Orchestrator.K8S.Jobs;
 using Keyfactor.Orchestrators.Extensions;
 using Microsoft.Extensions.Logging;
@@ -33,8 +34,21 @@ public class OpaqueSecretHandler : SecretHandlerBase
         "ca.crt", "ca", "ca-bundle", "ca-bundle.crt"
     };
 
-    /// <inheritdoc />
-    public override string[] AllowedKeys => DefaultAllowedKeys;
+    /// <summary>
+    /// Data keys that mark an Opaque secret as a K8SSecret store during discovery: the exact keys inventory reads as
+    /// the store's certificate (<see cref="DefaultAllowedKeys"/> minus the private-key and CA fields, which alone do
+    /// not make a secret a certificate store).
+    /// </summary>
+    private static readonly string[] DiscoveryKeys =
+    {
+        "tls.crt", "certificate", "cert", "crt", "cert.pem", "certificate.pem"
+    };
+
+    /// <summary>
+    /// Keys DiscoveryBase merges job patterns into for discovery. Intentionally narrower than the keys inventory
+    /// scans (<see cref="DefaultAllowedKeys"/>): see <see cref="DiscoveryKeys"/>.
+    /// </summary>
+    public override string[] AllowedKeys => DiscoveryKeys;
 
     /// <inheritdoc />
     public override string SecretTypeName => "opaque";
@@ -66,20 +80,49 @@ public class OpaqueSecretHandler : SecretHandlerBase
 
         try
         {
-            var secret = GetSecret();
-            return ExtractCertificatesFromSecret(secret);
+            return ExtractCertificatesFromSecret(ReadStoreSecret());
         }
-        catch (HttpOperationException)
+        finally
+        {
+            LogMethodExit(nameof(GetCertificates));
+        }
+    }
+
+    /// <summary>
+    /// Reads the store secret. Only a 404 means the store does not exist. Any other API error (403, 5xx, ...) must
+    /// fail the job: reported as "not found", inventory would submit an empty inventory as Success and Command would
+    /// remove the certificates.
+    /// </summary>
+    private V1Secret ReadStoreSecret()
+    {
+        try
+        {
+            return GetSecret();
+        }
+        catch (HttpOperationException ex) when (ex.Response?.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
             Logger.LogError("Kubernetes Opaque secret '{Name}' was not found in namespace '{Namespace}'",
                 Context.KubeSecretName, Context.KubeNamespace);
             throw new StoreNotFoundException(
                 $"Kubernetes Opaque secret '{Context.KubeSecretName}' was not found in namespace '{Context.KubeNamespace}'.");
         }
-        finally
+    }
+
+    private bool SecretHasPrivateKey(V1Secret secret)
+    {
+        if (secret?.Data == null) return false;
+
+        foreach (var field in PrivateKeyFieldNames)
         {
-            LogMethodExit(nameof(GetCertificates));
+            if (secret.Data.TryGetValue(field, out var keyBytes) &&
+                keyBytes != null &&
+                keyBytes.Length > 0)
+            {
+                return true;
+            }
         }
+
+        return false;
     }
 
     /// <inheritdoc />
@@ -96,18 +139,28 @@ public class OpaqueSecretHandler : SecretHandlerBase
     /// <inheritdoc />
     public override List<InventoryEntry> GetInventoryEntries(long jobId)
     {
-        var certs = GetCertificates(jobId);
-        var hasKey = HasPrivateKey();
+        LogMethodEntry(nameof(GetInventoryEntries));
 
-        return new List<InventoryEntry>
+        try
         {
-            new InventoryEntry
+            // One read serves both the certificates and the private-key flag. A second read that failed used to be
+            // swallowed and reported to Command as "no private key" under a Success.
+            var secret = ReadStoreSecret();
+
+            return new List<InventoryEntry>
             {
-                Alias = Context.KubeSecretName,
-                Certificates = certs,
-                HasPrivateKey = hasKey
-            }
-        };
+                new InventoryEntry
+                {
+                    Alias = Context.KubeSecretName,
+                    Certificates = ExtractCertificatesFromSecret(secret),
+                    HasPrivateKey = SecretHasPrivateKey(secret)
+                }
+            };
+        }
+        finally
+        {
+            LogMethodExit(nameof(GetInventoryEntries));
+        }
     }
 
     /// <inheritdoc />
@@ -115,24 +168,15 @@ public class OpaqueSecretHandler : SecretHandlerBase
     {
         try
         {
-            var secret = GetSecret();
-            if (secret.Data == null) return false;
-
-            // Check various key field names
-            var keyFields = new[] { "tls.key", "key", "private-key", "key.pem", "private-key.pem" };
-            foreach (var field in keyFields)
-            {
-                if (secret.Data.TryGetValue(field, out var keyBytes) &&
-                    keyBytes != null &&
-                    keyBytes.Length > 0)
-                {
-                    return true;
-                }
-            }
-
+            return SecretHasPrivateKey(GetSecret());
+        }
+        // A store that does not exist has no key. Any other read failure (403, 5xx, timeout) propagates rather than
+        // being reported as "no private key".
+        catch (StoreNotFoundException)
+        {
             return false;
         }
-        catch
+        catch (HttpOperationException ex) when (ex.Response?.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
             return false;
         }
@@ -247,14 +291,19 @@ public class OpaqueSecretHandler : SecretHandlerBase
     #region Discovery Operations
 
     /// <inheritdoc />
-    public override List<string> DiscoverStores(string[] allowedKeys, string namespacesCsv)
+    public override List<string> DiscoverStores(string[] allowedKeys, string namespacesCsv,
+        IEnumerable<string> ignoredNamespaces = null)
     {
         LogMethodEntry(nameof(DiscoverStores));
 
         try
         {
+            // Exact (not suffix) matching: K8SSecret inventory looks the cert keys up by exact name, so discovery
+            // must only report secrets inventory can actually read (e.g. not "server.crt", "api.key" or a lone "ca").
             var keys = allowedKeys?.Length > 0 ? allowedKeys : AllowedKeys;
-            return KubeClient.DiscoverSecrets(keys, "Opaque", namespacesCsv);
+            Logger.LogDebug("Opaque discovery using exact match on keys: [{Keys}]", string.Join(", ", keys));
+            return KubeClient.DiscoverSecrets(keys, "Opaque", namespacesCsv, opaqueKeyMatch: OpaqueKeyMatch.Exact,
+                ignoredNamespaces: ignoredNamespaces);
         }
         finally
         {
@@ -273,7 +322,10 @@ public class OpaqueSecretHandler : SecretHandlerBase
     {
         if (secret.Data == null)
         {
-            Logger.LogWarning("Secret '{Name}' has no data", Context.KubeSecretName);
+            // Debug, not Warning: K8SCluster/K8SNS inventory visits every Opaque secret in scope, and a secret with no
+            // data is ordinary there. For a single K8SSecret store the job result already reports it ("No
+            // certificates found in store '<path>'").
+            Logger.LogDebug("Secret '{Name}' has no data", Context.KubeSecretName);
             return new List<string>();
         }
 
