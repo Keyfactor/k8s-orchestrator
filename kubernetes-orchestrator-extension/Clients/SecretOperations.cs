@@ -33,14 +33,22 @@ public class SecretOperations
     public long? JobHistoryId { get; set; }
 
     /// <summary>
+    /// Logger the AUDIT records are written to. Separate from the diagnostic logger so the whole trail has one
+    /// logger name (<see cref="AuditLog.Category"/>).
+    /// </summary>
+    internal ILogger AuditLogger { get; }
+
+    /// <summary>
     /// Initializes a new instance of SecretOperations.
     /// </summary>
     /// <param name="client">Kubernetes API client.</param>
     /// <param name="logger">Logger instance for diagnostic output.</param>
-    public SecretOperations(IKubernetes client, ILogger logger = null)
+    /// <param name="auditLogger">Logger for AUDIT records; defaults to the dedicated audit logger.</param>
+    public SecretOperations(IKubernetes client, ILogger logger = null, ILogger auditLogger = null)
     {
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _logger = logger ?? LogHandler.GetClassLogger<SecretOperations>();
+        AuditLogger = auditLogger ?? AuditLog.CreateLogger();
     }
 
     /// <summary>
@@ -288,6 +296,7 @@ public class SecretOperations
         _logger.LogDebug("Creating secret {SecretName} in namespace {Namespace}",
             secret.Metadata?.Name, namespaceName);
 
+        AuditWrite("CREATE", secret.Metadata?.Name, namespaceName, StartedOutcome);
         try
         {
             var result = _client.CoreV1.CreateNamespacedSecret(secret, namespaceName);
@@ -312,6 +321,7 @@ public class SecretOperations
         _logger.LogDebug("Updating secret {SecretName} in namespace {Namespace}",
             secret.Metadata?.Name, namespaceName);
 
+        AuditWrite("UPDATE", secret.Metadata?.Name, namespaceName, StartedOutcome);
         try
         {
             var result = _client.CoreV1.ReplaceNamespacedSecret(secret, secret.Metadata.Name, namespaceName);
@@ -335,6 +345,7 @@ public class SecretOperations
     {
         _logger.LogDebug("Deleting secret {SecretName} from namespace {Namespace}", secretName, namespaceName);
 
+        AuditDelete(secretName, namespaceName, StartedOutcome);
         try
         {
             var result = _client.CoreV1.DeleteNamespacedSecret(secretName, namespaceName);
@@ -375,7 +386,13 @@ public class SecretOperations
     #region Audit records
 
     // Every record is written after the API call returns or fails, with its Outcome, and carries the Command
-    // JobHistoryId of the job that made the call. Values from Command or the cluster are escaped (LogEscaping).
+    // JobHistoryId of the job that made the call. A call that changes the cluster (create, update, delete) also
+    // writes an Outcome=STARTED record BEFORE the call, so a change that reached the API server is on record even if
+    // the process dies before the outcome record is written. Values from Command or the cluster are escaped
+    // (LogEscaping). All records go to the dedicated audit logger, not the diagnostic logger.
+
+    /// <summary>Outcome of the record written before a create, update or delete is sent.</summary>
+    internal const string StartedOutcome = "STARTED";
 
     private string AuditJobId => JobHistoryId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "NONE";
 
@@ -389,27 +406,27 @@ public class SecretOperations
             : "FAILED:" + ex.GetType().Name;
 
     private void AuditRead(string secretName, string namespaceName, bool found, string outcome) =>
-        _logger.LogInformation(
+        AuditLogger.LogInformation(
             "AUDIT secret_read: SecretName={SecretName} Namespace={Namespace} Found={Found} " +
             "JobHistoryId={JobHistoryId} Outcome={Outcome}",
             LogEscaping.EscapeUnquoted(secretName), LogEscaping.EscapeUnquoted(namespaceName), found, AuditJobId,
             outcome);
 
     private void AuditWrite(string operation, string secretName, string namespaceName, string outcome) =>
-        _logger.LogInformation(
+        AuditLogger.LogInformation(
             "AUDIT secret_write: Operation={Operation} SecretName={SecretName} Namespace={Namespace} " +
             "JobHistoryId={JobHistoryId} Outcome={Outcome}",
             operation, LogEscaping.EscapeUnquoted(secretName), LogEscaping.EscapeUnquoted(namespaceName), AuditJobId,
             outcome);
 
     private void AuditDelete(string secretName, string namespaceName, string outcome) =>
-        _logger.LogInformation(
+        AuditLogger.LogInformation(
             "AUDIT secret_delete: SecretName={SecretName} Namespace={Namespace} JobHistoryId={JobHistoryId} " +
             "Outcome={Outcome}",
             LogEscaping.EscapeUnquoted(secretName), LogEscaping.EscapeUnquoted(namespaceName), AuditJobId, outcome);
 
     private void AuditList(string namespaceName, int count, string outcome) =>
-        _logger.LogInformation(
+        AuditLogger.LogInformation(
             "AUDIT secret_list: Namespace={Namespace} Count={Count} JobHistoryId={JobHistoryId} Outcome={Outcome}",
             LogEscaping.EscapeUnquoted(namespaceName), count, AuditJobId, outcome);
 

@@ -65,6 +65,7 @@ if [ "$K8S_ONLY" = 0 ]; then
   say "-- Command: stores with client machine '$PREFIX' / '$PREFIX-*'"
   if dry; then
     dsay "list stores owned by prefix $PREFIX, DELETE /CertificateStores for them, then verify none remain"
+    dsay "find trust bundle $(tb_name) (Command 26+; HTTP 404 = no trust bundles), DELETE /TrustBundles/<id> for it, then verify it is gone"
     dsay "find certificates issued by CN=$PREFIX Root/Intermediate CA, DELETE /Certificates for them, then verify none remain"
   else
     ids=$(own_store_ids) || cleanup_abort "could not list the Command stores (API error, see above); not treating that as an empty list"
@@ -77,6 +78,24 @@ if [ "$K8S_ONLY" = 0 ]; then
     left_ids=$(own_store_ids) || cleanup_abort "could not re-list the Command stores to verify the delete (API error, see above)"
     left=$(count_lines "$left_ids")
     [ "$left" -gt 0 ] && leftover "$left Command store(s) still present after delete"
+
+    # the trust bundle goes before the certificates: it holds the test root. A 404 (Command before 26.x has no
+    # trust bundles) is "none"; any other error fails closed. With E2E_CHAIN_CHECK=off and no bundle recorded by
+    # this work dir, the run never created one, so the step is skipped (the API user may lack the permission).
+    say "-- Command: trust bundle $(tb_name)"
+    tbid=""
+    if [ "${E2E_CHAIN_CHECK:-on}" = off ] && [ -z "$(state_get tb.id)" ]; then
+      say "skipped (E2E_CHAIN_CHECK=off and this run created no trust bundle)"
+    else
+      tbid=$(trust_bundle_id) || cleanup_abort "could not list the Command trust bundles (API error, see above); not treating that as none"
+      [ -n "$tbid" ] || say "found none"
+    fi
+    if [ -n "$tbid" ]; then
+      say "found trust bundle id $tbid"
+      delete_trust_bundle || leftover "Command did not accept the delete of trust bundle $(tb_name) (id $tbid)"
+      tbid=$(trust_bundle_id) || cleanup_abort "could not re-list the Command trust bundles to verify the delete (API error, see above)"
+      [ -n "$tbid" ] && leftover "trust bundle $(tb_name) (id $tbid) still present after delete"
+    fi
 
     say "-- Command: certificates issued by the suite's test CAs"
     cids=$(own_cert_ids) || cleanup_abort "could not list the Command certificates (API error, see above); not treating that as an empty list"
