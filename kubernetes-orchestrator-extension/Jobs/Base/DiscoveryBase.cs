@@ -84,7 +84,7 @@ public abstract class DiscoveryBase : K8SJobBase, IDiscoveryJobExtension
 
             // The store_access record carries the job's default namespace, not what discovery searches; record the
             // requested scope separately, BEFORE any secret is listed, so it is present even if discovery fails.
-            Logger.LogInformation(
+            AuditLogger.LogInformation(
                 "AUDIT discovery_scope: JobHistoryId={JobHistoryId} Namespaces={Namespaces} Ignored={Ignored}",
                 config.JobHistoryId,
                 // Escape each name, keep ',' as the list separator (namespace names cannot contain ',').

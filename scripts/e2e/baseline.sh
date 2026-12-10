@@ -38,7 +38,7 @@ for spec in $B1_SPECS; do
   type=${spec%%:*}; rest=${spec#*:}; cm=$PREFIX-${rest%%:*}; dirs=${rest#*:}
   ign=""; case $cm in *-sec-ign) ign=$NS_IGN ;; esac
   if disc_submit "$type" "$cm" "$dirs" "$ign" "" ""; then
-    sched_ok; job_register "b.B1.$i" "$cm" "" 'Discovery$'
+    sched_ok; job_register "b.B1.$i" "$cm" "" "^${type}Discovery\$" "" "$DISC_SCHED"
   else
     sched_fail "b.B1.$i" "discovery job for $type ($cm)"
   fi
@@ -101,7 +101,7 @@ fi
 if [ -z "$sid_jks" ]; then skip B3 "JKS trusted alias" "store jks-a not found (run inventory.sh first)"
 else
   rows=$(store_inventory "$sid_jks" | jq -r '.[]? | .Name')
-  rr=1; printf '%s\n' "$rows" | grep -qx 'keystore.jks/trustedroot' && rr=0
+  rr=1; printf '%s\n' "$rows" | grep -x 'keystore.jks/trustedroot' >/dev/null && rr=0
   repro B3 "$rr" "JKS trusted-certificate alias is missing from inventory" "no keystore.jks/trustedroot row" "aliases: $(printf '%s\n' "$rows" | csv)"
 fi
 

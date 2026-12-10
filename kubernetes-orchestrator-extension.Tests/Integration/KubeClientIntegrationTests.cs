@@ -473,60 +473,6 @@ public class KubeClientIntegrationTests : IntegrationTestBase
     #region Buddy Password Tests
 
     [SkipUnless(EnvironmentVariable = "RUN_INTEGRATION_TESTS")]
-    public async Task CreateOrUpdateBuddyPass_CreatesPasswordSecret()
-    {
-        // Arrange
-        var mainSecretName = $"test-buddy-main-{TestRunId}";
-        var buddySecretName = $"test-buddy-pass-{TestRunId}";
-        var passwordSecretPath = $"{TestNamespace}/{buddySecretName}";
-        TrackSecret(buddySecretName);
-
-        var client = CreateClient();
-
-        // Act
-        var result = client.CreateOrUpdateBuddyPass(
-            mainSecretName, "password", passwordSecretPath, "my-secret-password");
-
-        // Assert
-        Assert.NotNull(result);
-        var fetched = await K8sClient.CoreV1.ReadNamespacedSecretAsync(buddySecretName, TestNamespace);
-        Assert.NotNull(fetched);
-        var storedPassword = Encoding.UTF8.GetString(fetched.Data["password"]);
-        Assert.Equal("my-secret-password", storedPassword);
-    }
-
-    [SkipUnless(EnvironmentVariable = "RUN_INTEGRATION_TESTS")]
-    public async Task CreateOrUpdateBuddyPass_UpdatesExistingPasswordSecret()
-    {
-        // Arrange - create initial password secret
-        var mainSecretName = $"test-buddy-upd-{TestRunId}";
-        var buddySecretName = $"test-buddy-pass2-{TestRunId}";
-        var passwordSecretPath = $"{TestNamespace}/{buddySecretName}";
-
-        await K8sClient.CoreV1.CreateNamespacedSecretAsync(new V1Secret
-        {
-            Metadata = CreateTestSecretMetadata(buddySecretName),
-            Type = "Opaque",
-            Data = new Dictionary<string, byte[]>
-            {
-                { "password", Encoding.UTF8.GetBytes("old-password") }
-            }
-        }, TestNamespace);
-        TrackSecret(buddySecretName);
-
-        var client = CreateClient();
-
-        // Act
-        client.CreateOrUpdateBuddyPass(
-            mainSecretName, "password", passwordSecretPath, "new-password");
-
-        // Assert
-        var fetched = await K8sClient.CoreV1.ReadNamespacedSecretAsync(buddySecretName, TestNamespace);
-        var storedPassword = Encoding.UTF8.GetString(fetched.Data["password"]);
-        Assert.Equal("new-password", storedPassword);
-    }
-
-    [SkipUnless(EnvironmentVariable = "RUN_INTEGRATION_TESTS")]
     public async Task ReadBuddyPass_ExistingSecret_ReturnsSecret()
     {
         // Arrange

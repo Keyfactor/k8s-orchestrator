@@ -56,6 +56,8 @@ public class DiscoveryRegressionTests
             _namespaces = namespaces;
             _forbidden = forbiddenSecretListNamespaces;
             Logger = CapturedLog;
+            // AUDIT records go to the dedicated audit logger; capture them on the same timeline.
+            AuditLogger = CapturedLog;
         }
 
         protected override string GetNamespacesToSearch(DiscoveryJobConfiguration config)

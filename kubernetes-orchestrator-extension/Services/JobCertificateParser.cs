@@ -52,7 +52,8 @@ public class JobCertificateParser
         if (config.JobCertificate == null ||
             string.IsNullOrEmpty(config.JobCertificate.Contents))
         {
-            _logger.LogWarning("Job certificate contents are null or empty");
+            // Normal for a Create (CreateIfMissing) job, which carries no certificate (GitHub issue #108)
+            _logger.LogDebug("Job certificate contents are null or empty");
             return jobCert;
         }
 

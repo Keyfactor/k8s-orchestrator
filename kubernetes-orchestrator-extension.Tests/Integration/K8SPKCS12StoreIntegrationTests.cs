@@ -1000,7 +1000,7 @@ public class K8SPKCS12StoreIntegrationTests : IntegrationTestBase
         Assert.True(result.Result == OrchestratorJobStatusJobResult.Success,
             $"Expected Success but got {result.Result}. FailureMessage: {result.FailureMessage}");
 
-        // NOTE: PKCS12 inventory returns ALL entries including trusted certificate entries (as does JKS from 2.0.2).
+        // NOTE: PKCS12 inventory returns ALL entries including trusted certificate entries (as does JKS from 2.1.0).
         // Should have 4 inventory items (2 private key entries + 2 trusted cert entries)
         Assert.Equal(4, inventoryItems.Count);
 
@@ -1015,8 +1015,8 @@ public class K8SPKCS12StoreIntegrationTests : IntegrationTestBase
         Assert.NotNull(rootCaItem);
         Assert.NotNull(intermediateCaItem);
 
-        // PrivateKeyEntry is reported per alias (2.0.2+): only private key entries carry a key.
-        // Before 2.0.2 (and in 1.x) every alias was flagged as having a key.
+        // PrivateKeyEntry is reported per alias (2.1.0+): only private key entries carry a key.
+        // Before 2.1.0 (and in 1.x) every alias was flagged as having a key.
         Assert.True(server1Item.PrivateKeyEntry, "server1 should have PrivateKeyEntry = true");
         Assert.True(server2Item.PrivateKeyEntry, "server2 should have PrivateKeyEntry = true");
         Assert.False(rootCaItem.PrivateKeyEntry, "root-ca is a trusted cert entry and should have PrivateKeyEntry = false");
@@ -1965,12 +1965,11 @@ public class K8SPKCS12StoreIntegrationTests : IntegrationTestBase
     }
 
     [SkipUnless(EnvironmentVariable = "RUN_INTEGRATION_TESTS")]
-    public async Task Inventory_WithBuddyPassword_SecretNotFound_ReturnsSuccessWithEmptyInventory()
+    public async Task Inventory_WithBuddyPassword_SecretNotFound_ReturnsFailureWithoutSubmittingInventory()
     {
-        // Arrange - PKCS12 secret exists but password secret does NOT exist
-        // Note: Current behavior returns Success because StoreNotFoundException is caught
-        // by InventoryBase.ProcessJob for initial store setup scenarios. This means a
-        // missing password secret is treated the same as a missing store secret.
+        // Arrange - PKCS12 secret exists but password secret does NOT exist.
+        // A missing PASSWORD secret is not a missing store: the keystore cannot be opened, so the job must fail and
+        // must not submit an empty inventory (Command would remove every alias of the keystore).
         var secretName = $"test-pkcs12-buddy-missing-{Guid.NewGuid():N}";
         var passwordSecretName = $"test-pkcs12-buddy-missing-pass-{Guid.NewGuid():N}"; // Will not be created
         TrackSecret(secretName);
@@ -2017,11 +2016,12 @@ public class K8SPKCS12StoreIntegrationTests : IntegrationTestBase
             return true;
         }));
 
-        // Assert - Returns Success with empty inventory (StoreNotFoundException is caught)
-        Assert.True(result.Result == OrchestratorJobStatusJobResult.Success,
-            $"Expected Success but got {result.Result}. FailureMessage: {result.FailureMessage}");
-        Assert.NotNull(capturedInventory);
-        Assert.Empty(capturedInventory);
+        // Assert - Fails naming the missing password secret, and submits nothing
+        Assert.True(result.Result == OrchestratorJobStatusJobResult.Failure,
+            $"Expected Failure but got {result.Result}. FailureMessage: {result.FailureMessage}");
+        Assert.Contains("(StorePasswordPath) was not found", result.FailureMessage);
+        Assert.Contains(passwordSecretName, result.FailureMessage);
+        Assert.Null(capturedInventory);
     }
 
     [SkipUnless(EnvironmentVariable = "RUN_INTEGRATION_TESTS")]

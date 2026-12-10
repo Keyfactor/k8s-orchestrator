@@ -26,7 +26,7 @@ namespace Keyfactor.Orchestrators.K8S.Tests.Unit.Handlers;
 /// Triage tests for two suspected JKS/PKCS12 inventory regressions of 2.0 versus 1.3.0:
 /// (1) HasPrivateKey is hard-coded true for every alias, (2) 1.3.0 skipped chain-certificate aliases.
 /// Expectations are what 1.3.0 reported (verified by running the real 1.3.0 HandleJKSSecret/HandlePkcs12Secret/PushInventory against the same keystores),
-/// EXCEPT for two deliberate 2.0.2 corrections of defects 1.3.0 already had: (1) PrivateKeyEntry is true only for key
+/// EXCEPT for two deliberate 2.1.0 corrections of defects 1.3.0 already had: (1) PrivateKeyEntry is true only for key
 /// entries, (2) JKS trusted-certificate-only aliases are inventoried (as PKCS12 already did) instead of being dropped.
 /// </summary>
 public class KeystoreInventoryParityTests

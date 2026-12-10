@@ -159,8 +159,14 @@ public interface ISecretOperationContext
     /// <summary>Password secret path (for buddy password pattern).</summary>
     string PasswordSecretPath { get; }
 
-    /// <summary>Password field name in buddy secret.</summary>
+    /// <summary>
+    /// Name of the field holding the store password: in the buddy secret when <see cref="PasswordSecretPath"/> is
+    /// set, otherwise in the keystore's own secret when <see cref="PasswordIsK8SSecret"/> is true.
+    /// </summary>
     string PasswordFieldName { get; }
+
+    /// <summary>Whether the store password is kept in a Kubernetes secret rather than supplied by Command.</summary>
+    bool PasswordIsK8SSecret { get; }
 
     /// <summary>Whether to store certificate chain separately.</summary>
     bool SeparateChain { get; }
