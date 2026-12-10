@@ -57,21 +57,39 @@ public class TlsSecretHandler : SecretHandlerBase
 
         try
         {
-            var secret = GetSecret();
-            return ExtractCertificatesFromSecret(secret);
-        }
-        catch (HttpOperationException)
-        {
-            Logger.LogError("Kubernetes TLS secret '{Name}' was not found in namespace '{Namespace}'",
-                Context.KubeSecretName, Context.KubeNamespace);
-            throw new StoreNotFoundException(
-                $"Kubernetes TLS secret '{Context.KubeSecretName}' was not found in namespace '{Context.KubeNamespace}'.");
+            return ExtractCertificatesFromSecret(ReadStoreSecret());
         }
         finally
         {
             LogMethodExit(nameof(GetCertificates));
         }
     }
+
+    /// <summary>
+    /// Reads the store secret. Only a 404 means the store does not exist. Any other API error (403, 5xx, ...) must
+    /// fail the job: reported as "not found", inventory would submit an empty inventory as Success and Command would
+    /// remove the certificates.
+    /// </summary>
+    private V1Secret ReadStoreSecret()
+    {
+        try
+        {
+            return GetSecret();
+        }
+        catch (HttpOperationException ex) when (ex.Response?.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            Logger.LogError("Kubernetes TLS secret '{Name}' was not found in namespace '{Namespace}'",
+                Context.KubeSecretName, Context.KubeNamespace);
+            throw new StoreNotFoundException(
+                $"Kubernetes TLS secret '{Context.KubeSecretName}' was not found in namespace '{Context.KubeNamespace}'.");
+        }
+    }
+
+    private static bool SecretHasPrivateKey(V1Secret secret) =>
+        secret?.Data != null &&
+        secret.Data.TryGetValue("tls.key", out var keyBytes) &&
+        keyBytes != null &&
+        keyBytes.Length > 0;
 
     /// <inheritdoc />
     public override Dictionary<string, List<string>> GetCertificatesWithAliases(long jobId)
@@ -87,18 +105,28 @@ public class TlsSecretHandler : SecretHandlerBase
     /// <inheritdoc />
     public override List<InventoryEntry> GetInventoryEntries(long jobId)
     {
-        var certs = GetCertificates(jobId);
-        var hasKey = HasPrivateKey();
+        LogMethodEntry(nameof(GetInventoryEntries));
 
-        return new List<InventoryEntry>
+        try
         {
-            new InventoryEntry
+            // One read serves both the certificates and the private-key flag. A second read that failed used to be
+            // swallowed and reported to Command as "no private key" under a Success.
+            var secret = ReadStoreSecret();
+
+            return new List<InventoryEntry>
             {
-                Alias = Context.KubeSecretName,
-                Certificates = certs,
-                HasPrivateKey = hasKey
-            }
-        };
+                new InventoryEntry
+                {
+                    Alias = Context.KubeSecretName,
+                    Certificates = ExtractCertificatesFromSecret(secret),
+                    HasPrivateKey = SecretHasPrivateKey(secret)
+                }
+            };
+        }
+        finally
+        {
+            LogMethodExit(nameof(GetInventoryEntries));
+        }
     }
 
     /// <inheritdoc />
@@ -106,13 +134,15 @@ public class TlsSecretHandler : SecretHandlerBase
     {
         try
         {
-            var secret = GetSecret();
-            return secret.Data != null &&
-                   secret.Data.TryGetValue("tls.key", out var keyBytes) &&
-                   keyBytes != null &&
-                   keyBytes.Length > 0;
+            return SecretHasPrivateKey(GetSecret());
         }
-        catch
+        // A store that does not exist has no key. Any other read failure (403, 5xx, timeout) propagates rather than
+        // being reported as "no private key".
+        catch (StoreNotFoundException)
+        {
+            return false;
+        }
+        catch (HttpOperationException ex) when (ex.Response?.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
             return false;
         }
@@ -227,14 +257,16 @@ public class TlsSecretHandler : SecretHandlerBase
     #region Discovery Operations
 
     /// <inheritdoc />
-    public override List<string> DiscoverStores(string[] allowedKeys, string namespacesCsv)
+    public override List<string> DiscoverStores(string[] allowedKeys, string namespacesCsv,
+        IEnumerable<string> ignoredNamespaces = null)
     {
         LogMethodEntry(nameof(DiscoverStores));
 
         try
         {
             var keys = allowedKeys?.Length > 0 ? allowedKeys : AllowedKeys;
-            return KubeClient.DiscoverSecrets(keys, "kubernetes.io/tls", namespacesCsv);
+            return KubeClient.DiscoverSecrets(keys, "kubernetes.io/tls", namespacesCsv,
+                ignoredNamespaces: ignoredNamespaces);
         }
         finally
         {
