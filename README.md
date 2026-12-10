@@ -2438,6 +2438,35 @@ The Kubernetes Orchestrator Extension supports certificates with the following k
 
 Reusable Terraform modules are available for all store types using the [Keyfactor Terraform Provider](https://registry.terraform.io/providers/keyfactor-pub/keyfactor/latest). See the [terraform/](./terraform/) directory for modules, examples, and documentation.
 
+## Upgrading from 2.0.x
+
+The store type definitions are unchanged, so nothing needs to change in Keyfactor Command. Some job results,
+discovery results and log output differ after the upgrade:
+
+- **Inventory can end in Warning or Failure where 2.0.x reported Success.** 2.0.x submitted an empty or partial
+  inventory in these cases, and Command could remove certificates from the store. Review alerting on job status.
+  - `K8SCluster` skips namespaces where the service account may not list secrets, and completes with a Warning that
+    names them.
+  - `K8SCluster`/`K8SNS` complete with a Warning that names secrets that could not be read.
+  - `K8STLSSecr`/`K8SSecret` fail when reading the store secret fails with anything other than 404, such as a 403.
+  - `K8SJKS`/`K8SPKCS12` fail when the `StorePasswordPath` secret is missing and Command supplied no store password.
+- **Discovery returns different stores.** `Opaque` discovery (`K8SSecret`, `K8SJKS`, `K8SPKCS12`) returns only
+  secrets that hold an allowed data key; add keystore field names without an extension to `File name patterns to
+  match`. `K8SNS` discovery returns one `<cluster>/namespace/<namespace>` store per namespace, as in 1.x. The
+  per-secret `K8SNS` locations 2.0.x discovered cannot be added as stores.
+- **`K8SJKS`/`K8SPKCS12` inventory rows can change.** The private-key flag is set per alias, and JKS
+  trusted-certificate entries are now inventoried, so existing stores may show changed flags or extra rows.
+- **Keystore passwords are chosen in a fixed order** (see the `K8SJKS` and `K8SPKCS12` store type sections). A
+  keystore that opened on 2.0.x still opens. When it opens with a password other than the first candidate, the job
+  logs a Warning and writes an `AUDIT store_password_fallback` record; correct the store configuration so the
+  configured password is the one that works.
+- **All `AUDIT` records use the `Keyfactor.Extensions.Orchestrator.K8S.Audit` logger.** Logging rules that matched
+  them by class name no longer do. See [Audit log records](#audit-log-records).
+- **Log levels change.** Expected conditions on successful jobs, such as the in-cluster kubeconfig message and empty
+  PAM fields, are now Debug. A new Warning names each keystore field that is read only because its name contains an
+  allowed key; a future release will stop reading such fields, so add their exact names to
+  `CertificateDataFieldName`.
+
 ## Troubleshooting
 
 ### Job inputs log line
