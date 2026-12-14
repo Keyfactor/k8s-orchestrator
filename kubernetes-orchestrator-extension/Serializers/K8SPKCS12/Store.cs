@@ -216,7 +216,9 @@ internal class Pkcs12CertificateStoreSerializer : ICertificateStoreSerializer
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "PKCS12 load failed ({ExType}), falling back to raw X.509 parsing", ex.GetType().Name);
+            // The normal path for a certificate-only entry (DER, no private key), so not a Warning (GitHub issue #108)
+            _logger.LogDebug("New certificate is not PKCS12 ({ExType}), reading it as an X.509 certificate",
+                ex.GetType().Name);
             var certificate = new X509CertificateParser().ReadCertificate(pkcs12Bytes);
             newCert = storeBuilder.Build();
             newCert.SetCertificateEntry(alias, new X509CertificateEntry(certificate));
@@ -234,6 +236,34 @@ internal class Pkcs12CertificateStoreSerializer : ICertificateStoreSerializer
         using var ms = new MemoryStream();
         store.Save(ms, password, new SecureRandom());
         return ms.ToArray();
+    }
+
+    /// <summary>
+    /// When the PKCS12 keystore <paramref name="storeBytes"/> opens with <paramref name="password"/> (loaded as
+    /// <see cref="CreateOrUpdatePkcs12"/> loads it) and holds <paramref name="alias"/>: the SHA-1 thumbprint of that
+    /// alias's certificate, or <c>UNKNOWN</c> when it has none. Otherwise null. Never throws: a store that does not
+    /// open returns null, and <see cref="CreateOrUpdatePkcs12"/> then reports why. Used only to report an Add that
+    /// replaces an existing alias (GitHub issue #106).
+    /// </summary>
+    public string ExistingAliasThumbprint(byte[] storeBytes, string password, string alias)
+    {
+        if (storeBytes == null || string.IsNullOrEmpty(alias)) return null;
+        try
+        {
+            var store = new Pkcs12StoreBuilder().Build();
+            using var ms = new MemoryStream(storeBytes);
+            store.Load(ms, PasswordToChars(password));
+            if (!store.ContainsAlias(alias)) return null;
+            var cert = store.GetCertificate(alias)?.Certificate;
+            return cert == null
+                ? "UNKNOWN"
+                : BitConverter.ToString(System.Security.Cryptography.SHA1.HashData(cert.GetEncoded())).Replace("-", "");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogTrace("Alias check: the existing PKCS12 store did not open ({ExType})", ex.GetType().Name);
+            return null;
+        }
     }
 
     /// <summary>

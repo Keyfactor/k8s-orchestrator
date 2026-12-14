@@ -12,6 +12,9 @@
 #   - JSON is handled with jq only.
 
 set -u -o pipefail
+# NB: never end a pipeline in `grep -q`. grep -q exits at the first match; the writer then gets
+# EPIPE (SIGPIPE is ignored when the suite runs under a harness), and pipefail turns that MATCH
+# into a failure. Use `grep ... >/dev/null`, which reads all of its input.
 
 E2E_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export E2E_DIR
@@ -67,11 +70,11 @@ e2e_init() {
     esac
   done
   # A prefix guards every delete this suite issues, so it must be specific.
-  if ! printf '%s' "$PREFIX" | grep -Eq '^e2e[a-z0-9-]{3,40}$' || [ "${PREFIX%-}" != "$PREFIX" ]; then
+  if ! printf '%s' "$PREFIX" | grep -E '^e2e[a-z0-9-]{3,40}$' >/dev/null ||[ "${PREFIX%-}" != "$PREFIX" ]; then
     die "invalid --prefix '$PREFIX': must match ^e2e[a-z0-9-]{3,40}\$ and not end with '-' (it is used in namespace names and as the only delete scope)"
   fi
   NS_A=$PREFIX-a NS_B=$PREFIX-b NS_C=$PREFIX-c NS_IGN=$PREFIX-ign NS_EMPTY=$PREFIX-empty
-  NS_M=$PREFIX-m NS_RBAC=$PREFIX-rbac NS_ALL=all
+  NS_M=$PREFIX-m NS_RBAC=$PREFIX-rbac NS_PW=$PREFIX-pw NS_ALL=all
   FIXTURE_NS_RE="^(${PREFIX}-(a|b|c|ign|empty)|all)\$"
   LBL_KEY=e2e-suite LBL_VAL=$PREFIX
   CSR_NAME=$PREFIX-csr1
@@ -296,6 +299,8 @@ api() {
               -H 'Content-Type: application/json' -H 'x-keyfactor-requested-with: APIClient')
   [ -n "${E2E_CA_CERT:-}" ] && args+=(--cacert "$E2E_CA_CERT")
   [ -n "$b" ] && args+=(--data "@$b")
+  # one extra request header, e.g. API_HEADER='x-certificateformat: PEM' api POST /Certificates/Download ...
+  [ -n "${API_HEADER:-}" ] && args+=(-H "$API_HEADER")
   # The token goes to curl through stdin (-K -), never through argv.
   code=$(printf 'header = "Authorization: Bearer %s"\n' "$tok" | curl "${args[@]}" "$url") || code=000
   tok=""
@@ -370,7 +375,7 @@ sched_refused() {
 refused_ok() {
   case $(job_result "$1") in
     Refused) return 0 ;;
-    Failure) job_message "$1" | grep -Eqi "$2" ;;
+    Failure) job_message "$1" | grep -Ei "$2" >/dev/null ;;
     *) return 1 ;;
   esac
 }
@@ -419,12 +424,14 @@ batch_begin() {
   rm -f "$WORK/jobs/pending"
 }
 
-# job_register LABEL CM PATH_SUFFIX TYPE_REGEX [BASE] : remember a job to wait for
+# job_register LABEL CM PATH_SUFFIX TYPE_REGEX [BASE] [SCHEDULE_TIME] : remember a job to wait for.
+# SCHEDULE_TIME is the ExactlyOnce time the job was scheduled with (discovery jobs, see disc_submit);
+# it identifies the job when Command's history entry carries no ClientMachine.
 job_register() {
-  local base=${5:-$BATCH_BASE}
+  local base=${5:-$BATCH_BASE} sched=${6:-}
   dry && return 0
   # '|' separated (a tab would collapse an empty path-suffix field when read back)
-  printf '%s|%s|%s|%s|%s\n' "$1" "$base" "$2" "$3" "$4" >> "$WORK/jobs/pending"
+  printf '%s|%s|%s|%s|%s|%s\n' "$1" "$base" "$2" "$3" "$4" "$sched" >> "$WORK/jobs/pending"
   rm -f "$WORK/jobs/$1.json"
 }
 
@@ -432,18 +439,25 @@ job_register() {
 # 5 minutes, and every retry is a NEW history entry with a higher JobHistoryId but the SAME
 # JobId. Each job the suite has already waited for is therefore remembered by JobId, and its
 # later retries are never taken for the result of a newer job on the same store.
+# Command 26.x returns ClientMachine (and StorePath) null in the history entry of a DISCOVERY job,
+# so such an entry is matched instead by this UO's agent name, the job type and the ExactlyOnce
+# schedule time the suite sent (SCHED, unique per discovery job of a run; see disc_submit).
 # Returns 0 found, 1 timeout, 2 when the job history could not be read for ~1 minute in a row.
-_wait_one() { # BASE CM PSUF TRE OUT
-  local base=$1 cm=$2 psuf=$3 tre=$4 out=$5 deadline entry seen hist hfail=0
+_wait_one() { # BASE CM PSUF TRE OUT [SCHED]
+  local base=$1 cm=$2 psuf=$3 tre=$4 out=$5 sched=${6:-} deadline entry seen hist hfail=0
   deadline=$(( $(date +%s) + E2E_JOB_TIMEOUT ))
   while :; do
     seen=$(cat "$WORK/state/jobids.seen" 2>/dev/null || true)
     if hist=$(hist_recent); then hfail=0; else hfail=$((hfail + 1)); hist=""; fi
     [ "$hfail" -ge 12 ] && return 2
-    entry=$(printf '%s' "$hist" | jq -c --argjson b "$base" --arg cm "$cm" --arg ps "$psuf" --arg tre "$tre" --arg seen "$seen" '
+    entry=$(printf '%s' "$hist" | jq -c --argjson b "$base" --arg cm "$cm" --arg ps "$psuf" --arg tre "$tre" --arg seen "$seen" \
+                                       --arg sched "$sched" --arg agent "${E2E_UO_AGENT:-}" '
       ($seen | split("\n")) as $S
       | [ .[]? | select(.JobHistoryId > $b
-                      and .ClientMachine == $cm
+                      and (.ClientMachine == $cm
+                           or (.ClientMachine == null and $sched != "" and $agent != ""
+                               and .AgentMachine == $agent
+                               and ((.Schedule.ExactlyOnce.Time // "") | sub("\\.[0-9]+Z$"; "Z")) == $sched))
                       and (.JobType | test($tre))
                       and ($ps == "" or ((.StorePath // "") | endswith($ps)))
                       and ((.Status // "") | test("^Completed"))
@@ -480,11 +494,11 @@ job_unschedule() {
 # batch_wait : wait for every registered job; results in $WORK/jobs/LABEL.json
 # (a job that failed and will be retried by Command is unscheduled, see job_unschedule)
 batch_wait() {
-  local label base cm psuf tre rc
+  local label base cm psuf tre sched rc
   dry && return 0
   [ -f "$WORK/jobs/pending" ] || return 0
-  while IFS='|' read -r -u 3 label base cm psuf tre; do
-    _wait_one "$base" "$cm" "$psuf" "$tre" "$WORK/jobs/$label.json"; rc=$?
+  while IFS='|' read -r -u 3 label base cm psuf tre sched; do
+    _wait_one "$base" "$cm" "$psuf" "$tre" "$WORK/jobs/$label.json" "$sched"; rc=$?
     case $rc in
       0) [ "$(job_status "$label")" = CompletedWillRetry ] && job_unschedule "$(jq -r '.JobId // empty' "$WORK/jobs/$label.json" 2>/dev/null)" ;;
       2) jq -n '{Result:"Error",Status:"Error",Message:"the Command job history could not be read (API errors for about a minute); not waiting any longer"}' > "$WORK/jobs/$label.json" ;;
@@ -554,7 +568,7 @@ delete_stores() {
   own=$(own_store_ids) || return 1
   keep=""
   for id in "$@"; do
-    if printf '%s\n' "$own" | grep -qx "$id"; then keep="$keep $id"; else warn "refusing to delete store $id: not owned by prefix $PREFIX"; fi
+    if printf '%s\n' "$own" | grep -x "$id" >/dev/null; then keep="$keep $id"; else warn "refusing to delete store $id: not owned by prefix $PREFIX"; fi
   done
   [ -n "$keep" ] || return 0
   body=$(mktemp "$TMPD/del.XXXXXX") || return 1
@@ -808,6 +822,9 @@ gen_pki() {
         -out "$n.pfx" -passout "file:$KSPW_FILE" 2>/dev/null
     done
     openssl x509 -in leaf6.crt -outform DER -out leaf6.der
+    # The CA keys are not needed once the leaves are signed. On Command 26+ the root goes into a trust
+    # bundle (see chain_setup), so its private key must not outlive the PKI's generation.
+    rm -f root.key int.key
   ) || die "PKI generation failed"
   ( cd "$d" || exit 1
     for n in leaf1 leaf2 leaf3 leaf4 leaf5 leaf6 int root; do
@@ -891,20 +908,203 @@ cert_import() {
 
 cid() { state_get "cid.$1"; }
 
+# ------------------------------------------------- command version / chain ---
+# command_version : Command's version (e.g. 26.2.2.126), cached in the run state. Non-zero when
+# it cannot be read. /Status/ApplicationInfo first; /License (KeyfactorVersion) as the fallback.
+command_version() {
+  local v
+  v=$(state_get command.version)
+  if [ -z "$v" ]; then
+    dry && { printf 'unknown'; return 0; }
+    v=$(api GET /Status/ApplicationInfo 2>/dev/null | jq -r '.Version // empty' 2>/dev/null)
+    [ -n "$v" ] || v=$(api GET /License 2>/dev/null | jq -r '.KeyfactorVersion // empty' 2>/dev/null)
+    [ -n "$v" ] || return 1
+    state_set command.version "$v"
+  fi
+  printf '%s' "$v"
+}
+# command_major : the major version number (26 for 26.2.2.126); non-zero when unknown
+command_major() {
+  local v m
+  v=$(command_version) || return 1
+  m=${v%%.*}
+  case $m in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s' "$m"
+}
+
+# ------------------------------------------------------------ store types ---
+# The store types this extension defines, from the repository's integration-manifest.json. A lab whose store
+# types were created from another source can lack properties: both kfclab labs had K8SJKS/K8SPKCS12 without
+# PasswordIsK8SSecret, PasswordFieldName and StorePasswordPath, so Command refused every store that set them and
+# the password modes had never run through Command.
+E2E_MANIFEST=${E2E_MANIFEST:-$E2E_DIR/../../integration-manifest.json}
+
+# command_store_types : Command's store types (JSON array), cached for the process. Non-zero when unreadable.
+_ST_CACHE=""
+command_store_types() {
+  if [ -z "$_ST_CACHE" ]; then
+    _ST_CACHE=$(api GET /CertificateStoreTypes) || { _ST_CACHE=""; return 1; }
+    printf '%s' "$_ST_CACHE" | jq -e 'type == "array"' >/dev/null 2>&1 || { _ST_CACHE=""; return 1; }
+  fi
+  printf '%s' "$_ST_CACHE"
+}
+
+# store_type_missing_props SHORTNAME PROP... : the PROPs Command's store type does not define, one per line
+# (all of them when the store type itself is missing). Non-zero when Command cannot be asked.
+store_type_missing_props() {
+  local st=$1 j; shift
+  j=$(command_store_types) || return 1
+  printf '%s' "$j" | jq -r --arg s "$st" --args '
+    ([.[] | select(.ShortName == $s) | .Properties[]?.Name]) as $have
+    | $ARGS.positional[] | select(. as $p | $have | index($p) | not) | "\($s).\(.)"' "$@"
+}
+
+# store_types_check : every K8S store type of integration-manifest.json exists in Command with all of the
+# manifest's properties (Command may define more, e.g. ServerUseSsl). Prints what is missing; non-zero when
+# anything is missing or Command cannot be asked. E2E_STORE_TYPE_CHECK=warn makes a mismatch a warning.
+store_types_check() {
+  local missing="" st props
+  if dry; then dsay "compare Command's K8S store types with $E2E_MANIFEST (every manifest property must exist)"; return 0; fi
+  [ -s "$E2E_MANIFEST" ] || { warn "integration-manifest.json not found at $E2E_MANIFEST (set E2E_MANIFEST)"; return 1; }
+  for st in $(jq -r '.about.orchestrator.store_types[].ShortName' "$E2E_MANIFEST"); do
+    # shellcheck disable=SC2046
+    props=$(store_type_missing_props "$st" $(jq -r --arg s "$st" '.about.orchestrator.store_types[] | select(.ShortName == $s) | .Properties[].Name' "$E2E_MANIFEST")) \
+      || { warn "could not read the store types from Command: $(api_reason)"; return 1; }
+    [ -n "$props" ] && missing="$missing $props"
+  done
+  if [ -n "$missing" ]; then
+    warn "Command's store types lack properties defined in integration-manifest.json:$(printf ' %s' $missing)"
+    warn "Cases that set them cannot run (Command refuses such stores). Update the store types; Command only allows that while no store uses them (see the README, 'Store types')"
+    [ "${E2E_STORE_TYPE_CHECK:-on}" = warn ] && return 0
+    return 1
+  fi
+  say "store types match integration-manifest.json"
+}
+
+# The suite's trust bundle. Command 26.x builds a certificate's chain (for a management Add with the
+# chain, or a download with IncludeChain) only up to a TRUSTED root: a root in a trust bundle, or one
+# reached through AIA URLs. Having the root and intermediate in the Command database is not enough
+# (0xA0110001 "Chain could not be built"; the Add then carries the leaf only). The throwaway test PKI has
+# no AIA, so its root goes into a trust bundle owned by the run. cleanup.sh removes it.
+tb_name() { printf '%s-test-pki' "$PREFIX"; }
+
+# trust_bundle_id : id of the run's trust bundle, empty when there is none. FAILS (non-zero) when
+# Command cannot be asked, so "could not ask" is never read as "none". The one exception is HTTP 404:
+# Command before 26.x has no trust bundles at all (no /TrustBundles endpoint), so nothing of ours can exist.
+# The bundle is looked up by its exact name, not by reading one page of every bundle.
+trust_bundle_id() {
+  local j q
+  dry && return 0
+  q=$(printf 'Name -eq "%s"' "$(tb_name)" | jq -sRr @uri)
+  if ! j=$(api GET "/TrustBundles?QueryString=$q&PageReturned=1&ReturnLimit=50" 2>/dev/null); then
+    [ "$(api_code)" = 404 ] && return 0
+    warn "could not list the trust bundles (HTTP $(api_code)): $(api_reason)"
+    return 1
+  fi
+  printf '%s' "$j" | jq -e 'type == "array"' >/dev/null 2>&1 || { warn "unexpected answer while listing trust bundles (not a JSON array)"; return 1; }
+  printf '%s' "$j" | jq -r --arg n "$(tb_name)" '[.[] | select(.Name == $n) | .Id] | first // empty'
+}
+
+# trust_bundle_ensure CERT_ID... : the run's trust bundle exists and holds these certificates
+trust_bundle_ensure() {
+  local id body have c missing=""
+  if dry; then dsay "create trust bundle $(tb_name) holding the test root (Command 26+ chains only to a trusted root)"; return 0; fi
+  id=$(trust_bundle_id) || return 1
+  body=$(mktemp "$TMPD/tb.XXXXXX") || return 1
+  if [ -z "$id" ]; then
+    printf '%s\n' "$@" | jq -R 'tonumber' | jq -s --arg n "$(tb_name)" \
+      '{Name:$n, Description:"e2e suite: root of the throwaway test PKI (removed by cleanup.sh)", CertificateIds:.}' > "$body"
+    id=$(api POST /TrustBundles "$body" | jq -r '.Id // empty')
+    rm -f "$body"
+    [ -n "$id" ] || return 1
+  else
+    have=$(api GET "/TrustBundles/$id" | jq -r '.CertificateIds[]?') || { rm -f "$body"; return 1; }
+    for c in "$@"; do printf '%s\n' "$have" | grep -x "$c" >/dev/null || missing="$missing $c"; done
+    if [ -n "$missing" ]; then
+      # shellcheck disable=SC2086
+      printf '%s\n' $missing | jq -R 'tonumber' | jq -s '{Certificates: map({CertificateId: .})}' > "$body"
+      api POST "/TrustBundles/$id/Certificates" "$body" >/dev/null || { rm -f "$body"; return 1; }
+    fi
+    rm -f "$body"
+  fi
+  state_set tb.id "$id"
+}
+
+# delete_trust_bundle : remove the run's trust bundle (if any). Non-zero when Command cannot be
+# asked or refuses the delete.
+delete_trust_bundle() {
+  local id
+  if dry; then dsay "DELETE /TrustBundles/<id> for trust bundle $(tb_name) (if present)"; return 0; fi
+  id=$(trust_bundle_id) || return 1
+  [ -n "$id" ] || return 0
+  api DELETE "/TrustBundles/$id" >/dev/null
+}
+
+# chain_len_from_command NAME : how many certificates Command puts in NAME's chain (the chain a
+# management Add with the chain sends). Uses the certificate DOWNLOAD (no private key leaves Command).
+# Prints 0 when Command answers that it cannot build the chain (0xA0110001). Any other error (an expired
+# token, a missing permission, an unknown certificate id) is a non-zero status, so the caller reports
+# Command's reason instead of blaming the trust bundle.
+chain_len_from_command() {
+  local body out code
+  body=$(mktemp "$TMPD/dl.XXXXXX") || return 1
+  jq -n --argjson id "$(cid "$1")" '{CertID:$id, IncludeChain:true, ChainOrder:"EndEntityFirst"}' > "$body"
+  out=$(API_HEADER='x-certificateformat: PEM' api POST /Certificates/Download "$body" 2>/dev/null); code=$(api_code)
+  rm -f "$body"
+  case $code in
+    2??) printf '%s' "$out" | jq -r '.Content // empty' | base64 --decode 2>/dev/null | grep -c 'BEGIN CERTIFICATE' || true ;;
+    4??) if grep -F '0xA0110001' "$TMPD/last_err" >/dev/null 2>&1; then printf '0'; else return 1; fi ;;   # "Chain could not be built"
+    *)   return 1 ;;
+  esac
+}
+
+# chain_setup : make sure Command will send the test chain (leaf, intermediate, root) with an Add.
+# On Command 26+ the test root goes into the run's trust bundle first. Then the chain is checked with
+# leaf3; when Command still cannot build it the phase stops, because every chain case (M1, M2, M5,
+# M8a, M8b, M12a, M23b and the "unchanged" checks of M4, M10, M21) would fail for a lab reason.
+# E2E_CHAIN_CHECK=off skips this (the chain cases then show whatever Command does).
+chain_setup() {
+  local ver major root n
+  [ "${E2E_CHAIN_CHECK:-on}" = off ] && { say "chain setup skipped (E2E_CHAIN_CHECK=off)"; return 0; }
+  if dry; then trust_bundle_ensure; dsay "check that Command builds the test chain (download leaf3 with IncludeChain: 3 certificates)"; return 0; fi
+  ver=$(command_version) || die "cannot read the Command version (GET /Status/ApplicationInfo and /License failed)"
+  major=$(command_major) || die "cannot parse the Command version '$ver'"
+  if [ "$major" -ge 26 ] || [ "${E2E_TRUST_BUNDLE:-auto}" = always ]; then
+    root=$(cert_lookup root) || die "cannot look up the test root in Command"
+    [ -n "$root" ] || die "the test root is not in Command (it is imported with the leaf PFX files)"
+    trust_bundle_ensure "$root" || die "could not create trust bundle $(tb_name) with the test root: $(api_reason)"
+    say "Command $ver: test root (Command id $root) is in trust bundle $(tb_name) (id $(state_get tb.id))"
+  else
+    say "Command $ver: no trust bundle needed before 26.x (E2E_TRUST_BUNDLE=always creates one anyway)"
+  fi
+  n=$(chain_len_from_command leaf3) || die "could not ask Command for the chain of leaf3: $(api_reason)"
+  if [ "$n" != 3 ]; then
+    die "Command $ver builds a chain of ${n:-0} certificate(s) for leaf3 instead of 3 (leaf, intermediate, root); every chain case would fail for a lab reason. Check the trust bundle / chain options in Command, or set E2E_CHAIN_CHECK=off"
+  fi
+  say "Command builds the test chain (leaf3: 3 certificates)"
+}
+
 # ------------------------------------------------------------- discovery ----
 # disc_submit TYPE CM DIRS IGNORED EXTENSIONS PATTERNS [KUBECONFIG_FILE]
 #   Schedules a Command discovery job on the UO. Without KUBECONFIG_FILE the
 #   job uses the UO's in-cluster identity (blank server password); with it the
 #   given kubeconfig is sent as the server password (scoped-SA cases).
 #   Leftover stores of the same client machine are removed first (idempotent).
+#   Sets DISC_SCHED to the schedule time sent; pass it to job_register. The time is
+#   unique per discovery job of the run (Command's history entry of a discovery job has
+#   no ClientMachine, so this time is what tells two jobs of one type apart).
+DISC_SCHED=""
 disc_submit() {
   local type=$1 cm=$2 dirs=$3 ign=${4:-} ext=${5:-} pat=${6:-} kcf=${7:-} body now
+  DISC_SCHED=""
   purge_cm "$cm" || return 1
   if dry; then
     dsay "PUT /CertificateStores/DiscoveryJob type=$type cm=$cm dirs='$dirs' ignored='$ign' extensions='$ext' patterns='$pat'${kcf:+ (scoped service-account kubeconfig as credential)}"
     return 0
   fi
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  while [ "$now" = "${DISC_LAST_SCHED:-}" ]; do sleep 1; now=$(date -u +%Y-%m-%dT%H:%M:%SZ); done
+  DISC_LAST_SCHED=$now
   body=$(mktemp "$TMPD/disc.XXXXXX")
   jq -n --arg cm "$cm" --argjson t "$(st_id "$type")" --arg agent "$(state_get agent.id)" --arg now "$now" \
         --arg dirs "$dirs" --arg ign "$ign" --arg ext "$ext" --arg pat "$pat" --arg kcf "$kcf" \
@@ -918,6 +1118,7 @@ disc_submit() {
     + (if $kcf == "" then {} else {ServerPassword:{SecretValue:$kc}} end)' > "$body"
   api PUT /CertificateStores/DiscoveryJob "$body" >/dev/null || { rm -f "$body"; return 1; }
   rm -f "$body"
+  DISC_SCHED=$now
 }
 
 # ns_live : every namespace name in the cluster, sorted

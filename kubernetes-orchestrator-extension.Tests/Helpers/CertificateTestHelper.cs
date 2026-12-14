@@ -73,13 +73,15 @@ public static class CertificateTestHelper
     }
 
     /// <summary>
-    /// Generates an EC key pair with the specified curve.
+    /// Generates an EC key pair on the specified named curve. The key carries the curve's OID, so the certificate's
+    /// SubjectPublicKeyInfo names the curve (RFC 5480) instead of spelling out explicit domain parameters, which
+    /// Keyfactor Command cannot import (it fails the whole inventory submission).
     /// </summary>
     public static AsymmetricCipherKeyPair GenerateEcKeyPair(string curveName)
     {
-        var ecParams = Org.BouncyCastle.Asn1.Sec.SecNamedCurves.GetByName(curveName);
-        var domainParams = new ECDomainParameters(ecParams.Curve, ecParams.G, ecParams.N, ecParams.H, ecParams.GetSeed());
-        var keyGenParams = new ECKeyGenerationParameters(domainParams, Random);
+        var curveOid = Org.BouncyCastle.Asn1.Sec.SecNamedCurves.GetOid(curveName)
+                       ?? throw new ArgumentException($"Unknown named curve '{curveName}'", nameof(curveName));
+        var keyGenParams = new ECKeyGenerationParameters(curveOid, Random);
 
         var keyPairGenerator = new ECKeyPairGenerator();
         keyPairGenerator.Init(keyGenParams);

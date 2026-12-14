@@ -194,7 +194,6 @@ Handlers/                    # Secret operation handlers
 
 Services/                    # Business logic
 ├── StoreConfigurationParser.cs   # Parses job config to StoreConfiguration
-├── PasswordResolver.cs           # Resolves passwords from secrets or direct values
 ├── CertificateChainExtractor.cs  # Certificate chain parsing and extraction
 ├── KeystoreOperations.cs         # JKS/PKCS12 keystore operations
 ├── JobCertificateParser.cs       # Certificate format detection and extraction

@@ -39,7 +39,9 @@ internal class PAMUtilities
 
         if (string.IsNullOrEmpty(key))
         {
-            logger.LogWarning("PAM field is empty, skipping PAM resolution");
+            // An empty field is the normal case when no PAM provider is used (GitHub issue #108). A PAM failure is
+            // still a Warning below.
+            logger.LogDebug("PAM field '{Name}' is empty, skipping PAM resolution", name);
             return key;
         }
 

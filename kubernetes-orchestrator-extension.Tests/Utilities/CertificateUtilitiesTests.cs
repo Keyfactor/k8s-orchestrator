@@ -57,10 +57,9 @@ public class CertificateUtilitiesTests
         string curveName = "secp256r1")
     {
         var random = new SecureRandom();
-        var ecP256 = Org.BouncyCastle.Asn1.Sec.SecNamedCurves.GetByName(curveName);
-        var ecParams = new ECKeyGenerationParameters(
-            new ECDomainParameters(ecP256.Curve, ecP256.G, ecP256.N, ecP256.H, ecP256.GetSeed()),
-            random);
+        // Named-curve parameters (curve OID in the SPKI), not explicit domain parameters; see
+        // CertificateTestHelper.GenerateEcKeyPair.
+        var ecParams = new ECKeyGenerationParameters(Org.BouncyCastle.Asn1.Sec.SecNamedCurves.GetOid(curveName), random);
 
         var keyPairGenerator = new ECKeyPairGenerator();
         keyPairGenerator.Init(ecParams);

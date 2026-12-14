@@ -20,6 +20,7 @@ using Keyfactor.Orchestrators.K8S.Tests.Helpers;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Xunit;
+using IncompleteInventoryException = Keyfactor.Extensions.Orchestrator.K8S.Jobs.IncompleteInventoryException;
 using JksInventory = Keyfactor.Extensions.Orchestrator.K8S.Jobs.StoreTypes.K8SJKS.Inventory;
 using NamespaceInventory = Keyfactor.Extensions.Orchestrator.K8S.Jobs.StoreTypes.K8SNS.Inventory;
 using TlsInventory = Keyfactor.Extensions.Orchestrator.K8S.Jobs.StoreTypes.K8STLSSecr.Inventory;
@@ -296,6 +297,67 @@ public class InventoryResultTests
         handler.GetInventoryEntries(2);
 
         Assert.Single(handler.InventoryWarnings);
+    }
+
+    private static V1Secret Unreadable(string name) => new()
+    {
+        Metadata = new V1ObjectMeta { Name = name, NamespaceProperty = Ns },
+        Type = "Opaque",
+        Data = new ThrowingData()
+    };
+
+    private static V1Secret Certless(string name) => MockedKubeClientFactory.Secret(Ns, name, "Opaque",
+        new Dictionary<string, byte[]> { ["username"] = Encoding.UTF8.GetBytes("svc") });
+
+    [Fact]
+    public void ClusterHandler_EverySecretUnreadable_ThrowsInsteadOfReturningAnEmptyInventory()
+    {
+        // Every namespace can be listed, so the forbidden-namespace rule does not apply; the secrets that failed may
+        // be exactly the ones holding the store's certificates.
+        var kube = MockedKubeClientFactory.Create(new[] { Unreadable("broken") });
+        var handler = new ClusterSecretHandler(kube.Client, new Mock<ILogger>().Object, Context(Ns));
+
+        var ex = Assert.Throws<IncompleteInventoryException>(() => handler.GetInventoryEntries(1));
+
+        Assert.StartsWith($"Inventory was not submitted: 1 secret(s) could not be read ({Ns}/broken)", ex.Message);
+        Assert.DoesNotContain("boom", ex.Message);
+    }
+
+    [Fact]
+    public void ClusterHandler_UnreadableSecretAndOnlyCertlessSecrets_Throws()
+    {
+        // The certless secret yields an entry, but nothing would be submitted for it.
+        var kube = MockedKubeClientFactory.Create(new[] { Unreadable("broken"), Certless("app-credentials") });
+        var handler = new ClusterSecretHandler(kube.Client, new Mock<ILogger>().Object, Context(Ns));
+
+        Assert.Throws<IncompleteInventoryException>(() => handler.GetInventoryEntries(1));
+    }
+
+    [Fact]
+    public void NamespaceHandler_EverySecretUnreadable_ThrowsInsteadOfReturningAnEmptyInventory()
+    {
+        var kube = MockedKubeClientFactory.Create(new[] { Unreadable("broken"), Certless("app-credentials") });
+        var handler = new NamespaceSecretHandler(kube.Client, new Mock<ILogger>().Object, Context(Ns));
+
+        var ex = Assert.Throws<IncompleteInventoryException>(() => handler.GetInventoryEntries(1));
+
+        Assert.Contains($"({Ns}/broken)", ex.Message);
+    }
+
+    [Fact]
+    public void NamespaceInventoryJob_EverySecretUnreadable_FailsWithoutSubmitting()
+    {
+        var submitted = false;
+        var result = new FakeNamespaceInventory(new List<V1Secret> { Unreadable("broken") })
+            .ProcessJob(Config("K8SNS", Ns, "{\"KubeSecretType\":\"namespace\"}"), _ =>
+            {
+                submitted = true;
+                return true;
+            });
+
+        Assert.Equal(OrchestratorJobStatusJobResult.Failure, result.Result);
+        Assert.StartsWith("Inventory was not submitted", result.FailureMessage);
+        Assert.False(submitted);
     }
 
     #endregion

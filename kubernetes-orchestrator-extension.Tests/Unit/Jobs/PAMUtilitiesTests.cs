@@ -186,4 +186,36 @@ public class PAMUtilitiesTests
     }
 
     #endregion
+
+    #region Log levels (GitHub issue #108)
+
+    private static void VerifyLogged(Mock<ILogger> logger, LogLevel level, Func<Times> times) =>
+        logger.Verify(l => l.Log(level, It.IsAny<EventId>(), It.IsAny<It.IsAnyType>(), It.IsAny<Exception>(),
+            It.IsAny<Func<It.IsAnyType, Exception, string>>()), times);
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void ResolvePAMField_EmptyField_IsNotAWarning(string key)
+    {
+        // An empty field is the normal case when no PAM provider is used; every job resolves several of them.
+        InvokeResolvePAMField(_mockResolver.Object, _mockLogger.Object, "ServerPassword", key);
+
+        VerifyLogged(_mockLogger, LogLevel.Warning, Times.Never);
+        VerifyLogged(_mockLogger, LogLevel.Error, Times.Never);
+    }
+
+    [Fact]
+    public void ResolvePAMField_ResolverFails_IsStillAWarning()
+    {
+        // The opposite of the empty-field case (#99): a PAM failure must stay visible.
+        var pamReference = "{\"path\":\"x\"}";
+        _mockResolver.Setup(r => r.Resolve(pamReference)).Throws(new InvalidOperationException("vault down"));
+
+        InvokeResolvePAMField(_mockResolver.Object, _mockLogger.Object, "ServerPassword", pamReference);
+
+        VerifyLogged(_mockLogger, LogLevel.Warning, Times.AtLeastOnce);
+    }
+
+    #endregion
 }

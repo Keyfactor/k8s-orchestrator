@@ -45,6 +45,7 @@ public abstract class K8SJobBase : JobBase
             CertificateDataFieldName = CertificateDataFieldName,
             PasswordFieldName = PasswordFieldName,
             PasswordSecretPath = StorePasswordPath,
+            PasswordIsK8SSecret = PasswordIsK8SSecret,
             SeparateChain = SeparateChain,
             IncludeCertChain = IncludeCertChain
         };
@@ -104,13 +105,14 @@ public abstract class K8SJobBase : JobBase
     /// Writes the structured <c>AUDIT store_access</c> record. Values from Command or the cluster
     /// (Capability, StorePath, Namespace, SecretName) are written unquoted, so they are escaped with
     /// <see cref="LogEscaping.EscapeUnquoted(string)"/>: an ordinary value is unchanged, but one containing
-    /// spaces, '=', control, bidi or zero-width characters cannot forge fields in the record.
+    /// spaces, '=', control, bidi or zero-width characters cannot forge fields in the record. Written to the
+    /// dedicated audit logger (<see cref="AuditLog.Category"/>), like every other AUDIT record.
     /// </summary>
     /// <param name="outcome">STARTED, COMPLETED, WARNING or FAILED (see <see cref="AuditOutcome"/>).</param>
     /// <param name="jobHistoryId">Command job history ID, for correlation.</param>
     protected void LogStoreAccessAudit(string outcome, long jobHistoryId)
     {
-        Logger?.LogInformation(
+        AuditLogger.LogInformation(
             "AUDIT store_access: JobType={JobType} Capability={Capability} StorePath={StorePath} " +
             "Namespace={Namespace} SecretName={SecretName} JobHistoryId={JobHistoryId} Outcome={Outcome}",
             GetType().Name,
@@ -189,6 +191,7 @@ internal class SecretOperationContext : ISecretOperationContext
     public string CertificateDataFieldName { get; set; }
     public string PasswordFieldName { get; set; }
     public string PasswordSecretPath { get; set; }
+    public bool PasswordIsK8SSecret { get; set; }
     public bool SeparateChain { get; set; }
     public bool IncludeCertChain { get; set; } = true;
 }

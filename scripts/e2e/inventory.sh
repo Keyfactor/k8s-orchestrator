@@ -152,7 +152,7 @@ while IFS='|' read -r -u 3 id type src path props usepw desc; do
       n=$(store_inventory "$sid" | jq 'length')
       msg=$(job_message "i.$id")
       ok=0; [ "$n" = 0 ] && ok=1
-      if [ "$id" = I4 ] && [ -n "$msg" ] && ! printf '%s' "$msg" | grep -qi 'No certificates found'; then ok=0; fi
+      if [ "$id" = I4 ] && [ -n "$msg" ] && ! printf '%s' "$msg" | grep -i 'No certificates found' >/dev/null; then ok=0; fi
       verdict "$id" "$ok" "$desc" "0 inventory entries, job Success${msg:+, message 'No certificates found in store'}" "$n entries, message='$(printf '%s' "$msg" | cut -c1-120)'" ;;
     I9a|I9b)
       # an extra intermediate-CA alias without a key is expected parity with 1.3.0

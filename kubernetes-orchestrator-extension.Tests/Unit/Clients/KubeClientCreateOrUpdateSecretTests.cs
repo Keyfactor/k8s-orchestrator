@@ -92,7 +92,9 @@ public class KubeClientCreateOrUpdateSecretTests
         var secretOpsField = typeof(KubeCertificateManagerClient)
             .GetField("_secretOperations", BindingFlags.NonPublic | BindingFlags.Instance);
         Assert.NotNull(secretOpsField);
-        secretOpsField.SetValue(client, new SecretOperations(mockKubernetes, secretOperationsLogger));
+        // The same logger receives the AUDIT records, so a test can assert on them.
+        secretOpsField.SetValue(client,
+            new SecretOperations(mockKubernetes, secretOperationsLogger, secretOperationsLogger));
 
         return client;
     }
@@ -299,6 +301,35 @@ public class KubeClientCreateOrUpdateSecretTests
     }
 
     [Fact]
+    public void Create_WritesStartedRecordBeforeTheApiCallAndOutcomeAfter()
+    {
+        var log = new CapturingLogger();
+        var k8sMock = new Mock<IKubernetes>();
+        var core = SetupCoreV1(k8sMock);
+        SetupRead(core, MakeHttpException(HttpStatusCode.NotFound));
+        var client = CreateClientWithMock(k8sMock.Object, log);
+
+        // What the trail holds at the moment the create reaches the API server.
+        List<string> writesAtCallTime = null;
+        core.Setup(c => c.CreateNamespacedSecretWithHttpMessagesAsync(
+                It.IsAny<V1Secret>(), Namespace, It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<bool?>(), It.IsAny<IReadOnlyDictionary<string, IReadOnlyList<string>>>(),
+                It.IsAny<CancellationToken>()))
+            .Callback(() => writesAtCallTime = log.Messages.FindAll(m => m.StartsWith("AUDIT secret_write:")))
+            .Returns(Response(new V1Secret()));
+
+        CallCreateOrUpdate(client);
+
+        var started = $"AUDIT secret_write: Operation=CREATE SecretName={SecretName} Namespace={Namespace} JobHistoryId=NONE Outcome=STARTED";
+        Assert.Equal(new[] { started }, writesAtCallTime);
+        Assert.Equal(new[]
+        {
+            started,
+            $"AUDIT secret_write: Operation=CREATE SecretName={SecretName} Namespace={Namespace} JobHistoryId=NONE Outcome=SUCCESS"
+        }, log.Messages.FindAll(m => m.StartsWith("AUDIT secret_write:")));
+    }
+
+    [Fact]
     public void SecretExists_Update_WritesSecretReadAndUpdateRecords()
     {
         var log = new CapturingLogger();
@@ -331,6 +362,7 @@ public class KubeClientCreateOrUpdateSecretTests
         var writes = log.Messages.FindAll(m => m.StartsWith("AUDIT secret_write:"));
         Assert.Equal(new[]
         {
+            $"AUDIT secret_write: Operation=CREATE SecretName={SecretName} Namespace={Namespace} JobHistoryId=4242 Outcome=STARTED",
             $"AUDIT secret_write: Operation=CREATE SecretName={SecretName} Namespace={Namespace} JobHistoryId=4242 Outcome=FAILED:403"
         }, writes);
     }

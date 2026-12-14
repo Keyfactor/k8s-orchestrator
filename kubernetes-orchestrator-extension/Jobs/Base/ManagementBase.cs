@@ -140,7 +140,12 @@ public abstract class ManagementBase : K8SJobBase, IManagementJobExtension
             return FailJob(errMsg, config.JobHistoryId);
         }
 
-        Logger.LogInformation("Successfully added certificate to {SecretName}", KubeSecretName);
+        if (string.IsNullOrEmpty(alias) && string.IsNullOrEmpty(K8SCertificate?.CertPem))
+            // Create (CreateIfMissing): no certificate was added. For K8SNS/K8SCluster nothing was written at all.
+            Logger.LogInformation("Create completed for store '{StorePath}'; no certificate to add",
+                Keyfactor.Extensions.Orchestrator.K8S.Utilities.LogEscaping.Escape(StorePath));
+        else
+            Logger.LogInformation("Successfully added certificate to {SecretName}", KubeSecretName);
         return SuccessJob(config.JobHistoryId);
     }
 

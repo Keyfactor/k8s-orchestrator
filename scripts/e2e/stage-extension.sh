@@ -58,7 +58,7 @@ expand_home() { case $1 in "~"/*) printf '%s' "$HOME/${1#"~"/}" ;; *) printf '%s
 
 case $MODE in
 status)
-  say "extension staged by this run: $(state_get ext.staged | grep -q yes && echo yes || echo no)"
+  say "extension staged by this run: $(state_get ext.staged | grep yes >/dev/null && echo yes || echo no)"
   [ -f "$NODE_ORIG" ] && say "recorded previous entry: $(jq -r '[.name, .source, ((.path // .repo // .url // "") | split("/") | last)] | join(" ")' "$NODE_ORIG")"
   exit 0 ;;
 

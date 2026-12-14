@@ -40,6 +40,19 @@ public abstract class JobBase
 
     protected ILogger Logger;
 
+    private ILogger _auditLogger;
+
+    /// <summary>
+    /// Logger the job's AUDIT records are written to. Always the dedicated audit logger
+    /// (<see cref="AuditLog.Category"/>), never the job's own diagnostic logger, so one logging rule covers the
+    /// whole audit trail.
+    /// </summary>
+    protected internal ILogger AuditLogger
+    {
+        get => _auditLogger ??= AuditLog.CreateLogger();
+        set => _auditLogger = value;
+    }
+
     private StoreConfigurationParser _configParser;
 
     private StorePathResolver _storePathResolver;

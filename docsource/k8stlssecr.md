@@ -10,7 +10,8 @@ For discovery of `K8STLSSecr` stores you can use the following params to filter 
 - `Directories to ignore` - comma separated list of namespaces to exclude from the discovery results. Applies to every
   namespace in `Directories to search`, including when it is `all`. Namespace names are trimmed and compared case-insensitively.
   Ignored namespaces are skipped before anything is listed in them, so the service account does not need permission to
-  list secrets there (for example `kube-system`).
+  list secrets there (for example `kube-system`). Keep the value at 500 characters or fewer: Keyfactor Command 26.x
+  passes only the first 500 characters to the orchestrator (see the Discovery section).
 
 Only secrets of type `kubernetes.io/tls` that contain a non-empty `tls.crt` are discovered. `tls.key` is not required: a
 secret with `tls.crt` but no `tls.key` (a certificate-only TLS secret) is discovered and inventoried with its

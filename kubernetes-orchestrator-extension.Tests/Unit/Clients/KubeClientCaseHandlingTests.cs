@@ -136,6 +136,51 @@ public class KubeClientCaseHandlingTests
         Assert.Equal(new[] { "store.pfx" }, result.Inventory.Keys);
     }
 
+    [Theory]
+    [InlineData("ns/js")] // namespace/secret
+    [InlineData("js")] // secret name only: the store's own namespace
+    public void GetJksSecret_StorePasswordPathNamesThisSecret_PasswordFieldIsNotInventoried(string storePasswordPath)
+    {
+        // The "separate" password secret is the keystore secret itself, so PasswordFieldName names a field of THIS
+        // secret and it holds a password, not a keystore.
+        var secret = MockedKubeClientFactory.Secret("ns", "js", "Opaque",
+            new Dictionary<string, byte[]> { ["keystore.jks"] = Bytes, ["jks-password"] = Bytes });
+        var client = MockedKubeClientFactory.Create(new[] { secret }).Client;
+
+        var result = client.GetJksSecret("js", "ns", password: storePasswordPath, passwordPath: "jks-password",
+            allowedKeys: new List<string> { "jks" });
+
+        Assert.Equal(new[] { "keystore.jks" }, result.Inventory.Keys);
+    }
+
+    [Fact]
+    public void GetPkcs12Secret_StorePasswordPathNamesThisSecret_PasswordFieldIsNotInventoried()
+    {
+        var secret = MockedKubeClientFactory.Secret("ns", "ps", "Opaque",
+            new Dictionary<string, byte[]> { ["store.pfx"] = Bytes, ["PfxPassword"] = Bytes });
+        var client = MockedKubeClientFactory.Create(new[] { secret }).Client;
+
+        var result = client.GetPkcs12Secret("ps", "ns", password: "ns/ps", passwordPath: "PfxPassword",
+            allowedKeys: new List<string> { "p12", "pfx", "pkcs12" });
+
+        Assert.Equal(new[] { "store.pfx" }, result.Inventory.Keys);
+    }
+
+    [Theory]
+    [InlineData("other-ns/js")] // same secret name, different namespace
+    [InlineData("ns/other")] // same namespace, different secret
+    public void GetJksSecret_StorePasswordPathNamesAnotherSecret_SameNamedKeystoreFieldIsKept(string storePasswordPath)
+    {
+        var secret = MockedKubeClientFactory.Secret("ns", "js", "Opaque",
+            new Dictionary<string, byte[]> { ["jks-password"] = Bytes });
+        var client = MockedKubeClientFactory.Create(new[] { secret }).Client;
+
+        var result = client.GetJksSecret("js", "ns", password: storePasswordPath, passwordPath: "jks-password",
+            allowedKeys: new List<string> { "jks" });
+
+        Assert.Equal(new[] { "jks-password" }, result.Inventory.Keys);
+    }
+
     [Fact]
     public void GetJksSecret_PasswordFieldMatchIsCaseSensitive_DifferentlyCasedKeystoreFieldIsKept()
     {
